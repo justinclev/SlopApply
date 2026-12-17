@@ -1,0 +1,14 @@
+# Example only. Your real profile is created by /apply and saved in
+# ~/Library/Application Support/SlopApply/profile.yaml.
+search:
+  titles: [Senior Go Engineer]
+  pay: { salary_min: 130000, hourly_min: 75, expectation: null }
+  employment: [full_time, contract]
+  workplace: [remote, hybrid]
+  remote_regions: [United States]
+  locations: [Charlotte, NC within 30 miles]
+  stack: [Go, PostgreSQL, Kubernetes]
+  deal_breakers: []
+  companies: []
+  exclude: []
+  required: [titles, pay, employment, workplace]

@@ -1,0 +1,9 @@
+/bin/
+# Personal data lives outside the repo (~/Library/Application Support/SlopApply).
+# These stop a stray copy from being committed.
+profile.yaml
+facts.yaml
+answers.yaml
+*.db
+runs/
+!examples/*.yaml

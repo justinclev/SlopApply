@@ -15,6 +15,7 @@ Why this approach:
 - **It fits Pro’s published terms for personal use.** Anthropic’s docs say subscription sign-in is for ordinary, individual use of Claude Code; a hosted website or SaaS has to use API keys. A personal tool on your machine fits that description; Callback as a product for other people does not. Anthropic publishes no line where heavy personal automation stops counting as ordinary.
 - **You see everything live.** Claude Code’s Chrome integration acts in a visible Chrome window in real time and can save screenshots and GIF recordings.
 - **It stays inside the published rules found so far.** Indeed’s terms prohibit bots on Indeed Apply, LinkedIn’s prohibited-software page bars AI agents that automate activity on its site, and Glassdoor’s own terms restrict deep-linking and, per Codex’s reading, automated gathering. The tool uses Indeed only through its official MCP, never opens LinkedIn, Glassdoor or Indeed Apply itself, and applies only on the employer’s own careers page, one application at a time. Submitting needs your approval unless you turn on auto submit, which is offered only on form types that passed the submit tests. These are the rules that were found and read; they are not a promise that no site will flag you.
+- **The AI provider can be swapped.** Claude Code is the only provider built now, but everything Claude-specific lives in `.claude/` (skills and agent files). Agents reach the system only through `jobctl` commands with plain YAML or JSON in and out, and the Go code never names a model or provider. Adding ChatGPT later means writing its own prompt folder that calls the same commands; nothing in Go changes. (Decided December 17, 2026: keep it this simple, build no second provider now.)
 - **Deterministic parts stay out of the model.** The Go helper does filtering, de-duplication, the tracker database, resume rendering and the claim check, so Pro usage goes only to judgment work.
 - **It has to earn its build.** A pilot first measures whether it finds jobs worth applying to and saves you time, before the full build (see [Build plan](#build-plan)).
 
@@ -73,11 +74,13 @@ Inferred, not measured: a full application (read posting, tailor, verify, fill a
 
 ## The workflow
 
-`/apply` starts the Go helper’s page and opens it in your Chrome. You work from that page; Claude Code does the agent work behind it and must stay open. `/apply resume` picks up an unfinished run.
+The command is `/slopapply`, not a generic name like `/apply`: a project skill can replace a built-in Claude Code command of the same name, so a name only this tool uses avoids a clash if Claude Code adds one later (decided December 17, 2026).
+
+`/slopapply` starts the Go helper’s page and opens it in your Chrome. You work from that page; Claude Code does the agent work behind it and must stay open. `/slopapply resume` picks up an unfinished run.
 
 ### 1. Say what you want
 
-The first screen is a short form, filled in with your last answers. Saving writes `profile.yaml`, and you can change it any time.
+The first time you run `/slopapply`, Claude asks for these answers in conversation, one topic at a time, turns loose answers into the settings below, and reads them back. If you already have a profile, it shows each answer and asks only what to change. It saves through `jobctl profile save`, which checks the required answers and refuses a profile missing one, so the checks are code, not instructions to the model. The profile is saved as `profile.yaml` in the private data folder, and you can change it any time. (Decided December 17, 2026, in place of a form on the local page.)
 
 | You are asked for | Notes |
 | --- | --- |
@@ -90,6 +93,8 @@ The first screen is a short form, filled in with your last answers. Saving write
 | Companies to watch | The company registry: whose Greenhouse, Ashby, Lever or SmartRecruiters boards to read |
 
 Titles, pay minimums, employment terms and workplace are required. Search does not start without them. Each answer can be marked required or preferred, and the rest of the rules start from defaults you can edit later in `profile.yaml`.
+
+After the search answers, the first run asks for your resume (a .docx, .txt or .md file) and saves it in the private data folder with `jobctl resume import`, readable only by your account. Claude then drafts the fact bank from it with `jobctl resume text`, and you confirm each fact before it can be used; see [Data the forms need](#data-the-forms-need).
 
 Defaults guide ranking and display only. They never invent a pay expectation, never assume you are eligible for something, and never turn an unclear posting into a rejection. Each rule has separate outcomes: passes, unknown (the posting does not say), and fails. A pay range that straddles your minimum, such as $100k–$150k against a $130k floor, is its own outcome, “overlaps your minimum”, not a fail.
 
@@ -352,7 +357,7 @@ Your design (research agent, resume agent, reviewer agent looping until they agr
 What the [subagents docs](https://code.claude.com/docs/en/sub-agents) confirm:
 
 - Subagents are Markdown files in `.claude/agents/`, each with its own system prompt, tool list and `model`, and each runs in its own context window.
-- They inherit the session’s MCP tools, so the research agent can use the Indeed MCP. Foreground subagents pass permission prompts through to you, and a server referenced by name shares the parent session’s connection. The docs do not name Claude in Chrome. Phase 0 test T2 checks that the form-filler subagent can drive it; if it cannot, the /apply skill fills forms in the main session and the other agents stay subagents.
+- They inherit the session’s MCP tools, so the research agent can use the Indeed MCP. Foreground subagents pass permission prompts through to you, and a server referenced by name shares the parent session’s connection. The docs do not name Claude in Chrome. Phase 0 test T2 checks that the form-filler subagent can drive it; if it cannot, the /slopapply skill fills forms in the main session and the other agents stay subagents.
 - They can spawn subagents up to three levels deep, and a skill with `context: fork` runs inside a subagent.
 - Their requests “count toward the same usage limits as your main conversation”, and each spends its own tokens.
 
@@ -390,7 +395,7 @@ SlopApply/                       Claude Code project (your Git repo)
                                  or create accounts, never /clear mid-fill
   examples/                      blank profile.yaml, facts.yaml and answers.yaml to copy
   .claude/settings.json          hooks, Bash sandbox and deny rules
-  .claude/skills/apply/SKILL.md  entry point: /apply runs, /apply resume continues
+  .claude/skills/slopapply/SKILL.md  entry point: /slopapply runs, /slopapply resume continues
   .claude/agents/                each file lists its tools explicitly
     job-researcher.md            Indeed MCP, fit score, employer posting match (haiku)
     employer-vetter.md           company research and red flags (haiku)
@@ -426,7 +431,7 @@ Applications ask for more than a resume. The tool keeps the rest in `answers.yam
 - **Logistics:** earliest start date or notice period, relocation, travel, time zone and hours.
 - **Pay answer:** the expectation you set in `profile.yaml` for each job type. The filler never enters a figure below your minimum and never makes one up: with no expectation set, the job asks you.
 - **Experience and education:** years per skill and degrees, taken from `facts.yaml` so the form matches the resume.
-- **The fact bank (`facts.yaml`):** each fact has an ID, the role and dates it belongs to, and where it comes from. Outcome, metric and evidence fields are optional, so the first version can be filled in one sitting. Titles, dates and figures are kept exactly as entered.
+- **The fact bank (`facts.yaml`):** drafted from your resume by Claude and saved through `jobctl facts save`, which checks the structure. A fact is usable only once you have confirmed it is true. A role or achievement must carry its employer, title and start date, so it cannot be attached to the wrong job. Each fact has an ID, the role and dates it belongs to, and where it comes from. Outcome, metric and evidence fields are optional, so the first version can be filled in one sitting. Titles, dates and figures are kept exactly as entered.
 - **References:** the people you choose, sent only on forms that ask for them.
 - **Where you heard of the job:** from the job’s `found_via` field, only when one of the form’s choices clearly matches and you have approved that match (see [Add a job you found yourself](#add-a-job-you-found-yourself)); otherwise the job asks you.
 - **Screening questions:** a typed answer library. Each answer records the exact question and its context, the answer type and the options it was given for, the scope it applies to (any job, one employer, one kind of job), and when it expires. Only answers you approved, and only non-sensitive ones, are reused, and only within their scope. A question with no match is never guessed: it goes to the inbox with any close match for you to approve, and your answer joins the library. Where the board publishes its questions, they are handled in step 5, before Chrome opens.
@@ -499,22 +504,22 @@ The tracker refuses a second fill of any job already submitted. Jobs you skipped
 
 ## Failures and resuming
 
-Every finished step is written to the tracker and `runs/<date>/<job>/` before the next starts, so a lost session loses at most the step in progress. `/apply resume` continues from the tracker.
+Every finished step is written to the tracker and `runs/<date>/<job>/` before the next starts, so a lost session loses at most the step in progress. `/slopapply resume` continues from the tracker.
 
 | Failure | How the tool notices | What it does |
 | --- | --- | --- |
-| Pro session or weekly limit reached mid-run | Claude Code shows “Usage limit reached · wrapping up” and may finish the current step; on Pro that grace applies once per weekly period ([Pro plan article](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan)) | The job keeps its state. You wait for the reset, or choose usage credits; the tool never buys them. Then `/apply resume`. |
+| Pro session or weekly limit reached mid-run | Claude Code shows “Usage limit reached · wrapping up” and may finish the current step; on Pro that grace applies once per weekly period ([Pro plan article](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan)) | The job keeps its state. You wait for the reset, or choose usage credits; the tool never buys them. Then `/slopapply resume`. |
 | Session ends with a form half filled | Tracker shows the job as filling; the field log holds the last page | Exiting Claude Code or switching sessions closes the Chrome tab group only if it holds nothing but empty tabs, so the form stays open ([Chrome docs](https://code.claude.com/docs/en/chrome)). The next filler re-reads every field against the form plan and carries on; if the tab is gone it restarts the form. `/clear` closes open pages, so `CLAUDE.md` forbids it during a fill. |
 | Chrome extension drops after idle time | “Receiving end does not exist” or “Browser extension is not connected” | The fill stops and asks you to run `/chrome` and choose Reconnect extension, then re-reads the page. |
 | A page dialog blocks the browser | Browser commands stop responding | The fill stops; you dismiss the dialog and say continue. |
 | Your Mac sleeps | “Connection lost while your computer was asleep” ([error reference](https://code.claude.com/docs/en/errors)) | Keep the Mac awake during a fill sitting; otherwise resume as above. |
-| Network or server errors | Claude Code retries transient failures up to 10 times with backoff ([error reference](https://code.claude.com/docs/en/errors)) | If they persist, the job keeps its state for `/apply resume`. |
+| Network or server errors | Claude Code retries transient failures up to 10 times with backoff ([error reference](https://code.claude.com/docs/en/errors)) | If they persist, the job keeps its state for `/slopapply resume`. |
 | Login, MFA, CAPTCHA, new account or verification email | The page shows it | The job moves to needs you, naming the step. You do it in the same tab and press Continue. |
 | Submit pressed but no confirmation seen | No confirmation page or message after Submit | The job is marked unclear and never retried on its own. You check the page or your email and say which it was. |
 | The Mac or Claude Code stops right after Submit | A job left in Submitting at startup | It moves to unclear for you to check, and counts toward the daily cap until you do. |
 | A worker stops while holding a task | Its heartbeat stops and the lease expires | Research and writing tasks go back to the queue. A job that was filling or submitting is never handed to another browser worker: it goes to the inbox to be checked. |
-| The local page closes or its server stops | The page stops loading; `jobctl claim` ends with an error | Your choices are already in the tracker. `/apply resume` starts the page again. |
-| Claude Code closed while the page is open | No agent has checked in with the tracker | The page says Claude Code is not running and to start `/apply resume`. Button presses are kept. |
+| The local page closes or its server stops | The page stops loading; `jobctl claim` ends with an error | Your choices are already in the tracker. `/slopapply resume` starts the page again. |
+| Claude Code closed while the page is open | No agent has checked in with the tracker | The page says Claude Code is not running and to start `/slopapply resume`. Button presses are kept. |
 | Search finds nothing, or a source fails | Empty result or error from that source | The page says which sources failed and which answers held jobs back, so you can loosen them. |
 | Unknown screening question or a field that reads back wrong | Not in the answer library, or a form-plan mismatch | The job moves to needs you with that one field. |
 | Upload refused | Over 10 MB in one upload, or a file name the Chrome docs list as credential-like | Files are plain copies under `runs/`, named after the job, far under 10 MB. |
@@ -524,7 +529,7 @@ Every finished step is written to the tracker and `runs/<date>/<job>/` before th
 
 ## What it depends on
 
-`jobctl doctor` checks each item at the start of `/apply` and names what is missing.
+`jobctl doctor` checks each item at the start of `/slopapply` and names what is missing.
 
 | Dependency | Needed for | If it is missing or drops |
 | --- | --- | --- |
@@ -533,14 +538,14 @@ Every finished step is written to the tracker and `runs/<date>/<job>/` before th
 | Chrome or Edge running, Claude in Chrome extension 1.0.36 or later, signed in to the same Claude account and organization | Form filling | Fills stop; search, research and review sessions still run. |
 | Chrome turned on for the session with `claude --chrome`, or as your default through `/chrome` | Form filling | A project’s own settings cannot turn it on, per the Chrome docs, so the repo cannot do it for you. |
 | A dedicated Chrome profile for Claude in Chrome, and a different profile for the review page | Form filling and approvals | `jobctl doctor` refuses to start a fill. |
-| Claude Code’s Bash sandbox, with the review key’s file and the review port blocked | Keeping approvals out of the agent’s reach | `/apply` refuses to start. |
+| Claude Code’s Bash sandbox, with the review key’s file and the review port blocked | Keeping approvals out of the agent’s reach | `/slopapply` refuses to start. |
 | Network access to `bridge.claudeusercontent.com` | The Chrome connection | “No browsers are connected”. |
 | Indeed MCP connector (optional) | Search and company data | Search uses the registry’s boards and the jobs you add; the research says Indeed data is missing. Verified only in a Claude Code session in the desktop app (T17). |
-| Go toolchain and the `jobctl` binary | Local page, filter, dedupe, tracker, render, claim check, submit gate | `/apply` refuses to start. |
+| Go toolchain and the `jobctl` binary | Local page, filter, dedupe, tracker, render, claim check, submit gate | `/slopapply` refuses to start. |
 | A free port on `127.0.0.1` | The local page | `jobctl serve` picks another port. |
-| The Claude Code session staying open | All agent work after a button press | The page says so; `/apply resume` carries on. |
+| The Claude Code session staying open | All agent work after a button press | The page says so; `/slopapply resume` carries on. |
 | A PDF renderer, chosen in Phase 1 | PDF uploads | Only .docx is offered to the form. |
-| `profile.yaml`, `facts.yaml`, `answers.yaml` | Search, documents and form filling | A missing `profile.yaml` opens the intake form; `/apply` stops and asks for the other two. |
+| `profile.yaml`, `facts.yaml`, `answers.yaml` | Search, documents and form filling | A missing `profile.yaml` opens the intake form; `/slopapply` stops and asks for the other two. |
 | Your email inbox | Verification links from employers | The job waits in needs you. |
 | ATS board endpoints | Job discovery | That source is skipped and logged for the day. |
 
@@ -550,7 +555,7 @@ Every finished step is written to the tracker and `runs/<date>/<job>/` before th
 2. **Phase 0b, spike (one weekend).** Install the Claude in Chrome extension in a dedicated profile, run `claude --chrome`, and run tests T1 to T19 below while you watch, recording `/status` before and after each fill. Exit: a measured cost per application and a recorded answer, with its fallback chosen, for every test. If T1 fails, the project switches to the manual-submit workflow: the tool prepares packets and tracks jobs, and you apply.
 3. **Phase 1, resume pipeline.** Turn `Justin-Clevenger-Resume.docx` into a typed `facts.yaml`, simple enough to fill in one sitting. Build one tested rendering route with parity and text-extraction checks, the claim check with its achievement-figure rule, the tailor, cover-letter and reviewer agents, the review session with its backstops, and the packet with its hashes and your approve-or-instruct step. Start the answer library. Exit: five packets you approved, with no invented claims, compared against one-pass reviews of the same jobs.
 4. **Phase 2, intake, search, list and a working slice.** The local page with the intake form, checkbox list, Apply button, packet screen and inbox, with the security controls in step 3; the Go-owned queue and dispatcher; the Indeed MCP (optional) plus the Greenhouse, Ashby, Lever and SmartRecruiters readers and the company registry; the add-a-job intake with its host check; employer matching; the filter with its separate outcomes, the light company lookup, tech stack extraction, duplicates and the three result limits; the SQLite tracker with transactions, outcomes and CSV export; `jobctl doctor`. Run the queue one job at a time, with look-ahead, up to packet approval, then apply from the packet yourself. Exit: three checked jobs taken one after another to your packet approval, with the next one prepared ahead, and applied by you from their packets.
-5. **Phase 3, form filling.** First on instrumented mock forms: the submit gate, Submitting and restart recovery, and the accidental-send checks (T18), before any real send. Then the form filler with its form plan, redacted log, browser destination checks, screenshots, `need` mode, daily cap and pause, inbox, parking and `/apply resume`. Greenhouse and Ashby first, then the systems that bring you the most relevant jobs; each form family gets its capability-matrix entry. Exit: ten applications submitted with your approval and zero field mismatches, and one resumed after a deliberate mid-form stop.
+5. **Phase 3, form filling.** First on instrumented mock forms: the submit gate, Submitting and restart recovery, and the accidental-send checks (T18), before any real send. Then the form filler with its form plan, redacted log, browser destination checks, screenshots, `need` mode, daily cap and pause, inbox, parking and `/slopapply resume`. Greenhouse and Ashby first, then the systems that bring you the most relevant jobs; each form family gets its capability-matrix entry. Exit: ten applications submitted with your approval and zero field mismatches, and one resumed after a deliberate mid-form stop.
 6. **Phase 4, automatic modes, validated separately.** `approval.documents: auto` and `approval.submit: auto` are each validated on their own, and auto submit is turned on only for form families that passed T18. Watch the first runs. Raise the limits. Optional scheduled `claude -p` run for search only, so a fresh list is waiting. Exit: a run of five jobs in auto where every submit passed the gate and every job that needed you was parked correctly. Later, lift the Go packages into Callback.
 
 Phase 0 tests and the fallback the build uses if a test fails. The audit’s CA-01 to CA-20 tests are the fuller list behind these.
@@ -558,10 +563,10 @@ Phase 0 tests and the fallback the build uses if a test fails. The audit’s CA-
 | Test | What it checks | If it fails |
 | --- | --- | --- |
 | T1 | The main `claude --chrome` session fills one real Greenhouse application up to Submit | The project switches to the manual-submit workflow: packets and tracking, and you apply |
-| T2 | The form-filler subagent, in the foreground, can drive Chrome | `/apply` fills forms in the main session; the other agents stay subagents |
+| T2 | The form-filler subagent, in the foreground, can drive Chrome | `/slopapply` fills forms in the main session; the other agents stay subagents |
 | T3 | `/status` before and after one full application gives its share of the five-hour limit | Lower the daily cap in `profile.yaml` to what fits one window |
 | T4 | `claude -p --chrome` can drive Chrome | No change: scheduled runs never fill forms |
-| T5 | Stopping mid-form, starting a new session and `/apply resume` continues with every field read back correctly | Resume restarts the form from the first page |
+| T5 | Stopping mid-form, starting a new session and `/slopapply resume` continues with every field read back correctly | Resume restarts the form from the first page |
 | T6 | `/chrome` Reconnect restores browser tools after an idle drop | The fill asks you to restart Chrome and Claude Code, then resumes |
 | T7 | Lever’s public postings endpoint returns jobs for one company you choose (its demo board already worked), and SmartRecruiters’ public postings list pages correctly with real employer identifiers | That system’s jobs come only through Indeed or links you paste |
 | T8 | The filler reads each upload field’s accepted file types on Greenhouse, Ashby and Lever | Upload the PDF by default and stop on any rejection |

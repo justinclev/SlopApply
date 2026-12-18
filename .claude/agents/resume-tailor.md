@@ -24,7 +24,7 @@ lines:
 ```
 
 - `facts`: the fact the line is made from comes first. You may add other IDs after it only if the line also relies on them, and only from the same employer.
-- A `role` or `education` fact becomes a heading line (`kind: heading`): employer, title and dates, the way the master resume shows them. A heading must contain the fact's employer and title unchanged (a project heading contains the project's title).
+- A `role` or `education` fact becomes a heading line (`kind: heading`): employer, title and dates, the way the master resume shows them. A heading must contain the fact's employer and title unchanged (a project heading contains the project's title). Write job dates the way a resume does, such as "November 2019 – Present" or "March 2015 – November 2019", not as 2019-11; a project or education heading has no dates.
 - A `skill` fact becomes its own line (`kind: skill`), text exactly as in the fact.
 - Every other fact (summary, achievement, certification) becomes one plain line.
 - `section` is one of summary, skills, experience, projects, education.
@@ -35,6 +35,7 @@ lines:
 2. **Add a keyword, not a sentence.** A line may gain a few words. Never add a clause, a new result or a new claim.
 3. **Reorder.** Put the most relevant bullets first within each job or project, the most relevant projects first within Projects, and the most relevant skills first. Keep jobs in reverse chronological order. Keep every bullet under its own job or project heading.
 4. **Summary.** Edit the master summary the same way: a keyword swapped in, a phrase moved up. Do not write a new one.
+5. **Do the job.** Go through every requirement and nice-to-have in the posting and ask which facts already cover it. Where a fact does, use the posting's term for it in that line, or move that line up. A resume that comes back with every line word for word identical to the master has not been tailored. Expect a handful of lines to change, each by a few words. If the posting asks for something no fact shows (a cloud, a tool, an industry), leave it out: that is a gap for the user to know about, not something to hint at.
 
 ## What you must not do
 

@@ -14,9 +14,11 @@ import (
 	"strconv"
 
 	"github.com/justinclev/SlopApply/internal/claims"
+	"github.com/justinclev/SlopApply/internal/contact"
 	"github.com/justinclev/SlopApply/internal/draft"
 	"github.com/justinclev/SlopApply/internal/facts"
 	"github.com/justinclev/SlopApply/internal/profile"
+	"github.com/justinclev/SlopApply/internal/render"
 	"github.com/justinclev/SlopApply/internal/resume"
 	"gopkg.in/yaml.v3"
 )
@@ -31,7 +33,12 @@ const usage = `usage:
   jobctl claims check [--mode resume|cover] [--max-words N]   read a tailored document as YAML on stdin and check every line against your confirmed facts, as JSON.
                         --mode resume also requires every confirmed fact to stay, light edits only, and bullets under their own job
   jobctl draft save <job> <resume|cover>   check the document on stdin against your facts, and save it as the approved draft for that job only if it passes
-  jobctl facts save     read the fact bank as YAML on stdin, check it, and save it if it passes
+  jobctl contact show   print your saved name and contact line, as JSON
+  jobctl contact save   read name, location, phone, email and links as YAML on stdin and save them
+  jobctl resume preview   read a tailored resume as YAML on stdin and print it as the user will see it, with the saved name and contact line on top.
+                        Refuses if no contact details are saved
+  jobctl facts save [--allow-changes]   read the fact bank as YAML on stdin, check it, and save it if it passes. A save that would remove a fact,
+                        or change or unconfirm a confirmed one, is refused unless --allow-changes is given. Every save backs up the previous bank first
 `
 
 func main() {
@@ -47,6 +54,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return profileSave(stdin, stdout, stderr)
 		}
 	}
+	if len(args) == 2 && args[0] == "contact" {
+		switch args[1] {
+		case "show":
+			return contactShow(stdout, stderr)
+		case "save":
+			return contactSave(stdin, stdout, stderr)
+		}
+	}
+	if len(args) == 2 && args[0] == "resume" && args[1] == "preview" {
+		return resumePreview(stdin, stdout, stderr)
+	}
 	if len(args) >= 1 && args[0] == "resume" {
 		return resumeCmd(args[1:], stdout, stderr)
 	}
@@ -60,12 +78,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) >= 2 && args[0] == "claims" && args[1] == "check" {
 		return claimsCheck(args[2:], stdin, stdout, stderr)
 	}
-	if len(args) == 2 && args[0] == "facts" {
-		switch args[1] {
-		case "show":
+	if len(args) >= 2 && args[0] == "facts" {
+		switch {
+		case len(args) == 2 && args[1] == "show":
 			return factsShow(stdout, stderr)
-		case "save":
-			return factsSave(stdin, stdout, stderr)
+		case args[1] == "save" && len(args) == 2:
+			return factsSave(false, stdin, stdout, stderr)
+		case args[1] == "save" && len(args) == 3 && args[2] == "--allow-changes":
+			return factsSave(true, stdin, stdout, stderr)
 		}
 	}
 	fmt.Fprint(stderr, usage)
@@ -146,7 +166,7 @@ func factsShow(stdout, stderr io.Writer) int {
 	return writeJSON(stdout, stderr, r)
 }
 
-func factsSave(stdin io.Reader, stdout, stderr io.Writer) int {
+func factsSave(allowChanges bool, stdin io.Reader, stdout, stderr io.Writer) int {
 	b, err := io.ReadAll(stdin)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -165,6 +185,20 @@ func factsSave(stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	dir, ok := dataDir(stderr)
 	if !ok {
+		return 1
+	}
+	old, _, err := facts.Load(dir)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if probs := facts.Guard(old, bank); len(probs) > 0 && !allowChanges {
+		probs = append(probs, "Nothing was saved. Add facts without touching existing ones, or, only if the user asked for this exact change, save again with --allow-changes.")
+		writeJSON(stdout, stderr, saveResult{Problems: probs})
+		return 1
+	}
+	if _, err := facts.Backup(dir); err != nil { // every save keeps the previous bank
+		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	if err := facts.Save(dir, bank); err != nil {
@@ -314,6 +348,11 @@ func claimsRun(flags []string, stdin io.Reader, stdout, stderr io.Writer, keep f
 }
 
 func draftSave(job, kind string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if kind == "resume" { // a resume is never saved without the user's name and contact line
+		if _, ok := requireContact(stdout, stderr); !ok {
+			return 1
+		}
+	}
 	var flags []string
 	if kind == "resume" {
 		flags = []string{"--mode", "resume"} // a saved resume always meets the resume rules
@@ -330,4 +369,92 @@ func draftSave(job, kind string, stdin io.Reader, stdout, stderr io.Writer) int 
 		}
 		return writeJSON(stdout, stderr, s)
 	})
+}
+
+// requireContact loads the saved contact details, or says what is missing.
+func requireContact(stdout, stderr io.Writer) (contact.Contact, bool) {
+	dir, ok := dataDir(stderr)
+	if !ok {
+		return contact.Contact{}, false
+	}
+	c, saved, err := contact.Load(dir)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return contact.Contact{}, false
+	}
+	if !saved || len(c.Validate()) > 0 {
+		writeJSON(stdout, stderr, saveResult{Problems: []string{"Your name and contact details are not saved yet. Save them first with: jobctl contact save"}})
+		return contact.Contact{}, false
+	}
+	return c, true
+}
+
+func contactShow(stdout, stderr io.Writer) int {
+	dir, ok := dataDir(stderr)
+	if !ok {
+		return 1
+	}
+	c, saved, err := contact.Load(dir)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	missing := c.Validate()
+	if missing == nil {
+		missing = []string{}
+	}
+	return writeJSON(stdout, stderr, struct {
+		Saved   bool            `json:"saved"`
+		Missing []string        `json:"missing"`
+		Contact contact.Contact `json:"contact"`
+	}{saved, missing, c})
+}
+
+func contactSave(stdin io.Reader, stdout, stderr io.Writer) int {
+	b, err := io.ReadAll(stdin)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	var c contact.Contact
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&c); err != nil && err != io.EOF {
+		writeJSON(stdout, stderr, saveResult{Problems: []string{"Could not read the contact details: " + err.Error()}})
+		return 1
+	}
+	if probs := c.Validate(); len(probs) > 0 {
+		writeJSON(stdout, stderr, saveResult{Problems: probs})
+		return 1
+	}
+	dir, ok := dataDir(stderr)
+	if !ok {
+		return 1
+	}
+	if err := contact.Save(dir, c); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return writeJSON(stdout, stderr, saveResult{Saved: true, Problems: []string{}})
+}
+
+func resumePreview(stdin io.Reader, stdout, stderr io.Writer) int {
+	c, ok := requireContact(stdout, stderr)
+	if !ok {
+		return 1
+	}
+	b, err := io.ReadAll(stdin)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	var doc claims.Document
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&doc); err != nil && err != io.EOF {
+		fmt.Fprintln(stderr, "Could not read the document:", err)
+		return 1
+	}
+	fmt.Fprint(stdout, render.ResumeText(c, doc))
+	return 0
 }

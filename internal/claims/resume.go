@@ -92,6 +92,12 @@ func checkResume(byID map[string]facts.Fact, bank facts.Bank, doc Document, opt 
 		}
 	}
 	for _, f := range bank.Facts {
+		if !f.Confirmed && !f.Optional {
+			// A fact nobody has confirmed cannot be used, and must not be
+			// dropped without anyone noticing either.
+			add(0, "%s is not confirmed. Confirm it, or mark it optional, before building a resume; otherwise it would be left off silently.", f.ID)
+			continue
+		}
 		if f.Confirmed && !f.Optional && !covered[f.ID] {
 			label := f.Text
 			if len(label) > 60 {

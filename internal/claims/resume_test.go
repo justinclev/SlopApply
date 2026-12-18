@@ -126,3 +126,17 @@ func TestCoverModeIsNotHeldToTheResumeRules(t *testing.T) {
 		t.Fatal(problems(r))
 	}
 }
+
+// An unconfirmed fact must not be silently left off the resume.
+func TestResumeUnconfirmedFactBlocks(t *testing.T) {
+	b := facts.Bank{Facts: append(append([]facts.Fact{}, master.Facts...),
+		facts.Fact{ID: "S2", Type: "summary", Text: "A draft summary nobody confirmed."})}
+	r := Check(b, Document{Lines: full()}, Options{Resume: true})
+	if r.OK || !strings.Contains(problems(r), "S2 is not confirmed") {
+		t.Fatalf("an unconfirmed fact was ignored: %s", problems(r))
+	}
+	b.Facts[len(b.Facts)-1].Optional = true // the user can mark it optional
+	if r := Check(b, Document{Lines: full()}, Options{Resume: true}); !r.OK {
+		t.Fatal(problems(r))
+	}
+}

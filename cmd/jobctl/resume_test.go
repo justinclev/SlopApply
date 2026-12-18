@@ -183,6 +183,7 @@ func TestDraftSave(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("SLOPAPPLY_DATA", dir)
 	call(t, "facts:\n  - {id: F1, type: skill, text: Go, confirmed: true}\n", "facts", "save")
+	call(t, "name: Justin Example\nemail: justin@example.com\n", "contact", "save")
 	ok := "lines:\n  - {text: Go, facts: [F1], kind: skill, section: skills}\n"
 	code, out := call(t, ok, "draft", "save", "acme-go-engineer", "resume")
 	if code != 0 || !strings.Contains(out, `"sha256"`) {
@@ -223,5 +224,123 @@ func TestProjectsNeedNoDates(t *testing.T) {
 	job := "facts:\n  - {id: F1, type: achievement, employer: Acme, title: Engineer, text: Built it.}\n"
 	if code, _ := call(t, job, "facts", "save"); code == 0 {
 		t.Fatal("a job achievement without a start date was accepted")
+	}
+}
+
+const bankV1 = `facts:
+  - {id: F1, type: summary, text: Senior engineer with 12+ years., confirmed: true}
+  - {id: F2, type: skill, text: Go, confirmed: true}
+  - {id: F3, type: skill, text: Rust, confirmed: false}
+`
+
+func TestFactSaveCannotRemoveOrChangeConfirmedFacts(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	if code, out := call(t, bankV1, "facts", "save"); code != 0 {
+		t.Fatal(out)
+	}
+	read := func() string { b, _ := os.ReadFile(filepath.Join(dir, "facts.yaml")); return string(b) }
+	before := read()
+
+	refused := map[string]string{
+		"removes the summary":         "facts:\n  - {id: F2, type: skill, text: Go, confirmed: true}\n  - {id: F3, type: skill, text: Rust}\n",
+		"removes an unconfirmed fact": "facts:\n  - {id: F1, type: summary, text: Senior engineer with 12+ years., confirmed: true}\n  - {id: F2, type: skill, text: Go, confirmed: true}\n",
+		"rewrites a confirmed fact":   "facts:\n  - {id: F1, type: summary, text: A new summary., confirmed: true}\n  - {id: F2, type: skill, text: Go, confirmed: true}\n  - {id: F3, type: skill, text: Rust}\n",
+		"unconfirms a fact":           "facts:\n  - {id: F1, type: summary, text: Senior engineer with 12+ years.}\n  - {id: F2, type: skill, text: Go, confirmed: true}\n  - {id: F3, type: skill, text: Rust}\n",
+	}
+	for name, in := range refused {
+		if code, out := call(t, in, "facts", "save"); code == 0 || !strings.Contains(out, "Nothing was saved") {
+			t.Errorf("%s: should be refused, got %d %s", name, code, out)
+		}
+	}
+	if read() != before {
+		t.Fatal("a refused save changed the fact bank")
+	}
+
+	// adding a fact, and editing an unconfirmed one, is fine
+	ok := bankV1 + "  - {id: F4, type: skill, text: Python}\n"
+	ok = strings.Replace(ok, "text: Rust, confirmed: false", "text: Rust (learning), confirmed: false", 1)
+	if code, out := call(t, ok, "facts", "save"); code != 0 {
+		t.Fatalf("adding a fact was refused: %s", out)
+	}
+	// every save keeps the previous bank
+	if m, _ := filepath.Glob(filepath.Join(dir, "backups", "facts-*.yaml")); len(m) != 1 {
+		t.Fatalf("want one backup, got %v", m)
+	}
+	// the explicit override works, and still backs up
+	drop := "facts:\n  - {id: F1, type: summary, text: Senior engineer with 12+ years., confirmed: true}\n"
+	if code, _ := call(t, drop, "facts", "save", "--allow-changes"); code != 0 {
+		t.Fatal("--allow-changes was refused")
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "backups", "facts-*.yaml")); len(m) != 2 {
+		t.Fatalf("want two backups, got %v", m)
+	}
+}
+
+const contactYAML = `name: Justin Example
+location: Monroe, NC
+phone: (803) 555-0100
+email: justin@example.com
+links: [github.com/justinex, linkedin.com/in/justinex]
+`
+
+func TestContactSaveShowKeepsOtherAnswers(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	os.WriteFile(filepath.Join(dir, "answers.yaml"), []byte("start_date: two weeks\n"), 0o600)
+	if code, out := call(t, contactYAML, "contact", "save"); code != 0 {
+		t.Fatal(out)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "answers.yaml"))
+	if !strings.Contains(string(b), "start_date: two weeks") || !strings.Contains(string(b), "justin@example.com") {
+		t.Fatalf("answers.yaml lost data or the contact: %s", b)
+	}
+	_, out := call(t, "", "contact", "show")
+	if !strings.Contains(out, `"saved": true`) || !strings.Contains(out, "Monroe, NC") {
+		t.Fatalf("show: %s", out)
+	}
+	for name, in := range map[string]string{
+		"no name":   "email: a@b.com\n",
+		"bad email": "name: A\nemail: nope\n",
+		"typo key":  "name: A\nemail: a@b.com\nphon: 1\n",
+	} {
+		if code, _ := call(t, in, "contact", "save"); code == 0 {
+			t.Errorf("%s: should be refused", name)
+		}
+	}
+}
+
+func TestResumeAlwaysCarriesTheContactLine(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	call(t, "facts:\n  - {id: F1, type: summary, text: Senior engineer., confirmed: true}\n  - {id: F2, type: skill, text: Go, confirmed: true}\n", "facts", "save")
+	doc := "lines:\n  - {text: Senior engineer., facts: [F1], section: summary}\n  - {text: Go, facts: [F2], kind: skill, section: skills}\n"
+
+	// with no contact saved, a resume can be neither shown nor saved
+	if code, out := call(t, doc, "resume", "preview"); code == 0 || !strings.Contains(out, "contact") {
+		t.Fatalf("preview without contact: %d %s", code, out)
+	}
+	if code, _ := call(t, doc, "draft", "save", "acme", "resume"); code == 0 {
+		t.Fatal("a resume was saved with no contact details")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "runs")); !os.IsNotExist(err) {
+		t.Fatal("something was written")
+	}
+
+	call(t, contactYAML, "contact", "save")
+	code, out := call(t, doc, "resume", "preview")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	for _, want := range []string{"Justin Example", "Monroe, NC | (803) 555-0100 | justin@example.com | github.com/justinex | linkedin.com/in/justinex", "SUMMARY", "SKILLS"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("preview missing %q:\n%s", want, out)
+		}
+	}
+	if !strings.HasPrefix(out, "Justin Example\n") {
+		t.Fatalf("the name must come first:\n%s", out)
+	}
+	if code, o := call(t, doc, "draft", "save", "acme", "resume"); code != 0 {
+		t.Fatalf("save with contact: %s", o)
 	}
 }

@@ -43,7 +43,7 @@ const usage = `usage:
   jobctl draft save <job> <resume|cover>   check the document on stdin against your facts, and save it as the approved draft for that job only if it passes
   jobctl contact show   print your saved name and contact line, as JSON
   jobctl contact save   read name, location, phone, email and links as YAML on stdin and save them
-  jobctl board read --system greenhouse|ashby|lever --company <board name> [--match word,word] [--limit N] [--id <job id> | --full]
+  jobctl board read --system greenhouse|ashby|lever|smartrecruiters --company <board name> [--match word,word] [--limit N] [--id <job id> | --full]
                         read the open jobs on one company's public board. --match keeps jobs whose title or location contains any of the whole words.
                         Without --full the job descriptions are left out; --id returns one job with its description
   jobctl board from-url <address>...   learn employer boards from Greenhouse, Lever or Ashby job addresses (for example from web search results) and remember them
@@ -51,12 +51,25 @@ const usage = `usage:
   jobctl board list   list the boards learned so far (there is no built-in list)
   jobctl search --match word,word [--in-text word,word] [--limit N]   read every remembered board, keep jobs whose title or location has any whole word, drop duplicates, newest first.
                         --in-text also requires the description to contain one of the words (for a tech stack: golang,kubernetes). Reports how many boards were read, how many failed and how many jobs were on them
+  jobctl packet stage <run>   copy the approved resume and cover letter files (Word and PDF) into outbox/ in the project folder (or $SLOPAPPLY_OUTBOX),
+                        because the browser can only attach files from a folder the session can reach. It refuses if that folder is not ignored by git
+  jobctl packet unstage <run>   delete those copies once the application is sent
+  jobctl form plan <run> [--page N]   read an application form as JSON on stdin ({"fields":[{id,label,type,required,options,accept}]}) and decide what goes in each field.
+                        Fields are ready (from your contact details or approved files), yours (only you can answer), draft, unknown, library (your earlier answer, to confirm) or skip
+  jobctl form answer <run> <field-id> <value>   record the user's answer for a field that needed one. Every answer is also saved for later forms
+  jobctl form remember <run>   save every answer the user gave on an earlier plan (for runs from before answers were saved automatically)
+  jobctl form forget "<question>"   delete one saved answer (the question text, or its key from form library). Do this only when the user asks
+  jobctl form library   how many answers are saved, and which questions (not the answers)
+  jobctl form check <run> [--page N]   read what the page shows as JSON on stdin ({"fields":[{id,value}]}) and compare it with the plan; exits 1 on any difference
+  jobctl form gate <run> --job <id>   yes only if the job is approved, no field is waiting for the user, and the page passed a check against the current plan. It never submits
   jobctl job check-url <address>   say whether the address may be fetched (https only; never LinkedIn, Glassdoor or Indeed; never a local or private address)
   jobctl job add --url <address> --found-via <where> [--title T --company C --location L]   record a job you found yourself; --found-via is linkedin, glassdoor, indeed, referral, "company site" or other
-  jobctl job list   list the jobs you have added
+  jobctl job list [--status S]   list the jobs you have added, or those in one state
+  jobctl job status <id> <state>   move a job to new, picked, prepared, approved, applied, skipped or rejected
   jobctl cover export <job>   same for the approved cover letter (one page)
-  jobctl resume export <job>   write the approved resume for a job as resume.docx and resume.pdf in its runs folder, after checking both say exactly what was approved
-  jobctl resume preview   read a tailored resume as YAML on stdin and print it as the user will see it, with the saved name and contact line on top.
+  jobctl resume export <job> [--allow-long]   write the approved resume for a job as resume.docx and resume.pdf in its runs folder, after checking both say exactly what was approved
+  jobctl cover preview [--markdown]   same for a cover letter, signed with the saved name
+  jobctl resume preview [--markdown]   read a tailored resume as YAML on stdin and print it as the user will see it, with the saved name and contact line on top.
                         Refuses if no contact details are saved
   jobctl facts save [--allow-changes]   read the fact bank as YAML on stdin, check it, and save it if it passes. A save that would remove a fact,
                         or change or unconfirm a confirmed one, is refused unless --allow-changes is given. Every save backs up the previous bank first
@@ -84,13 +97,22 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	if len(args) == 3 && args[0] == "resume" && args[1] == "export" {
-		return resumeExport(args[2], "resume", stdout, stderr)
+		return resumeExport(args[2], "resume", false, stdout, stderr)
+	}
+	if len(args) == 4 && args[0] == "resume" && args[1] == "export" && args[3] == "--allow-long" {
+		return resumeExport(args[2], "resume", true, stdout, stderr)
 	}
 	if len(args) >= 2 && args[0] == "board" && args[1] == "read" {
 		return boardRead(args[2:], stdout, stderr)
 	}
 	if len(args) >= 2 && args[0] == "board" {
 		return boardCmd(args[1:], stdout, stderr)
+	}
+	if len(args) >= 1 && args[0] == "packet" {
+		return stageCmd(args[1:], stdout, stderr)
+	}
+	if len(args) >= 1 && args[0] == "form" {
+		return formCmd(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) >= 1 && args[0] == "search" {
 		return searchCmd(args[1:], stdout, stderr)
@@ -99,10 +121,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return jobCmd(args[1:], stdout, stderr)
 	}
 	if len(args) == 3 && args[0] == "cover" && args[1] == "export" {
-		return resumeExport(args[2], "cover", stdout, stderr)
+		return resumeExport(args[2], "cover", false, stdout, stderr)
 	}
-	if len(args) == 2 && args[0] == "resume" && args[1] == "preview" {
-		return resumePreview(stdin, stdout, stderr)
+	if len(args) >= 2 && len(args) <= 3 && args[0] == "resume" && args[1] == "preview" {
+		return resumePreview(args[2:], false, stdin, stdout, stderr)
+	}
+	if len(args) >= 2 && len(args) <= 3 && args[0] == "cover" && args[1] == "preview" {
+		return resumePreview(args[2:], true, stdin, stdout, stderr)
 	}
 	if len(args) >= 1 && args[0] == "resume" {
 		return resumeCmd(args[1:], stdout, stderr)
@@ -477,7 +502,12 @@ func contactSave(stdin io.Reader, stdout, stderr io.Writer) int {
 	return writeJSON(stdout, stderr, saveResult{Saved: true, Problems: []string{}})
 }
 
-func resumePreview(stdin io.Reader, stdout, stderr io.Writer) int {
+func resumePreview(opts []string, letter bool, stdin io.Reader, stdout, stderr io.Writer) int {
+	markdown := len(opts) == 1 && opts[0] == "--markdown"
+	if len(opts) > 0 && !markdown {
+		fmt.Fprintln(stderr, "Use: preview [--markdown]")
+		return 1
+	}
 	c, ok := requireContact(stdout, stderr)
 	if !ok {
 		return 1
@@ -494,7 +524,17 @@ func resumePreview(stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Could not read the document:", err)
 		return 1
 	}
-	fmt.Fprint(stdout, render.ResumeText(c, doc, bankCategories(stderr)))
+	var blocks []render.Block
+	if letter {
+		blocks = render.LetterLayout(c, doc)
+	} else {
+		blocks = render.Layout(c, doc, bankCategories(stderr))
+	}
+	if markdown {
+		fmt.Fprint(stdout, render.Markdown(blocks))
+	} else {
+		fmt.Fprint(stdout, render.PlainText(blocks))
+	}
 	return 0
 }
 
@@ -518,7 +558,7 @@ func bankCategories(stderr io.Writer) func(string) string {
 // resumeExport writes the approved resume for a job as Word and PDF files,
 // then reads both back and refuses to keep them unless they say exactly what
 // the approved text says.
-func resumeExport(job, kind string, stdout, stderr io.Writer) int {
+func resumeExport(job, kind string, allowLong bool, stdout, stderr io.Writer) int {
 	c, ok := requireContact(stdout, stderr)
 	if !ok {
 		return 1
@@ -560,7 +600,7 @@ func resumeExport(job, kind string, stdout, stderr io.Writer) int {
 	if render.PdfText(pdf) != render.PdfExpect(blocks) {
 		problems = append(problems, "The PDF does not match the approved text.")
 	}
-	if limit := map[string]int{"resume": 2, "cover": 1}[kind]; pages > limit {
+	if limit := map[string]int{"resume": 2, "cover": 1}[kind]; pages > limit && !allowLong {
 		problems = append(problems, fmt.Sprintf("The %s runs to %d pages; the limit is %d.", kind, pages, limit))
 	}
 	if len(problems) > 0 {
@@ -593,11 +633,31 @@ func jobCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	switch args[0] {
+	case "status":
+		if len(args) != 3 {
+			return refuse("Use: job status <id> <state>")
+		}
+		j, err := jobs.SetStatus(dir, args[1], args[2])
+		if err != nil {
+			return refuse(err.Error())
+		}
+		return writeJSON(stdout, stderr, struct {
+			Job jobs.Job `json:"job"`
+		}{j})
 	case "list":
 		all, err := jobs.Load(dir)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
+		}
+		if len(args) == 3 && args[1] == "--status" {
+			var keep []jobs.Job
+			for _, j := range all {
+				if j.Status == args[2] {
+					keep = append(keep, j)
+				}
+			}
+			all = keep
 		}
 		if all == nil {
 			all = []jobs.Job{}
@@ -708,6 +768,15 @@ func boardRead(args []string, stdout, stderr io.Writer) int {
 	all, err := boards.New().Read(ctx, system, company)
 	if err != nil {
 		return refuse(err.Error())
+	}
+	if system == "smartrecruiters" && id != "" { // the list has no description; fetch this one posting's
+		if d, err := boards.New().SmartDetail(ctx, company, id); err == nil {
+			for i := range all {
+				if all[i].ID == id {
+					all[i] = d
+				}
+			}
+		}
 	}
 	var keep []boards.Posting
 	for _, p := range all {

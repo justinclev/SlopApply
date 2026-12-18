@@ -10,6 +10,7 @@ import (
 
 	"github.com/justinclev/SlopApply/internal/boards"
 	"github.com/justinclev/SlopApply/internal/facts"
+	"github.com/justinclev/SlopApply/internal/jobs"
 )
 
 // Row is one job with what is worked out about it.
@@ -18,6 +19,7 @@ type Row struct {
 	Matched  []string `json:"matched_skills"` // your skills the description mentions
 	Warnings []string `json:"warnings"`
 	Fit      string   `json:"fit"`
+	Already  string   `json:"already,omitempty"` // the state of this job if it was added before
 }
 
 // skillTerms splits skill facts such as "AWS (EKS, ECS, S3)" into the words to
@@ -48,11 +50,18 @@ func skillTerms(dir string) []string {
 
 var intermediary = regexp.MustCompile(`(?i)\b(staffing|recruit\w*|talent|jobgether|consult\w*|solutions)\b`)
 
-func Assess(dir string, jobs []boards.Posting) []Row {
+func Assess(dir string, postings []boards.Posting) []Row {
 	terms := skillTerms(dir)
-	rows := make([]Row, 0, len(jobs))
-	for _, p := range jobs {
+	rows := make([]Row, 0, len(postings))
+	for _, p := range postings {
 		r := Row{Posting: p}
+		for _, u := range []string{p.URL, p.ApplyURL} {
+			if j, ok := jobs.Known(dir, u); ok {
+				r.Already = j.Status
+				r.Warnings = append(r.Warnings, "already in your list: "+j.Status)
+				break
+			}
+		}
 		for _, t := range terms {
 			if boards.Match(boards.Posting{Title: p.Description}, []string{strings.ToLower(t)}) {
 				r.Matched = append(r.Matched, t)

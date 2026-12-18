@@ -148,3 +148,40 @@ func TestOversizedBoardGivesAClearError(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestSmartRecruitersPagingAndDetail(t *testing.T) {
+	page1 := `{"totalFound":101,"content":[` + strings.Repeat(`{"id":"1","name":"Go Dev","releasedDate":"2026-12-01","location":{"fullLocation":"Remote, US","remote":true},"typeOfEmployment":{"label":"Full-time"}},`, 99) + `{"id":"2","name":"Ops","location":{"fullLocation":"NYC"},"typeOfEmployment":{"label":"Full-time"}}]}`
+	page2 := `{"totalFound":101,"content":[{"id":"3","name":"Last","location":{"fullLocation":"LA"},"typeOfEmployment":{}}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/companies/acme/postings" && r.URL.Query().Get("offset") == "0":
+			w.Write([]byte(page1))
+		case r.URL.Path == "/v1/companies/acme/postings":
+			w.Write([]byte(page2))
+		case r.URL.Path == "/v1/companies/acme/postings/3":
+			w.Write([]byte(`{"id":"3","name":"Last","postingUrl":"https://jobs.smartrecruiters.com/acme/3-last","applyUrl":"https://jobs.smartrecruiters.com/acme/3-last?oga=true","jobAd":{"sections":{"jobDescription":{"title":"Job","text":"<p>Build <b>Go</b></p>"}}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := New()
+	c.Smart = srv.URL
+	ps, err := c.Read(context.Background(), "smartrecruiters", "acme")
+	if err != nil || len(ps) != 101 || ps[0].Workplace != "remote" || ps[100].ID != "3" {
+		t.Fatalf("%d %v", len(ps), err)
+	}
+	d, err := c.SmartDetail(context.Background(), "acme", "3")
+	if err != nil || !strings.Contains(d.Description, "Build Go") || !strings.Contains(d.ApplyURL, "oga=true") {
+		t.Fatalf("%+v %v", d, err)
+	}
+	for _, in := range []struct{ u, b, id string }{
+		{"https://jobs.smartrecruiters.com/Mirantis/744000139652839-full-stack-software-engineer", "Mirantis", "744000139652839"},
+		{"https://jobs.smartrecruiters.com/oneclick-ui/company/Mirantis/publication/08e6e1b0-195f", "Mirantis", ""},
+	} {
+		s, b, id, ok := ParseURL(in.u)
+		if !ok || s != "smartrecruiters" || b != in.b || id != in.id {
+			t.Errorf("%s: %s %s %s %v", in.u, s, b, id, ok)
+		}
+	}
+}

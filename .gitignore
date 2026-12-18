@@ -7,3 +7,6 @@ answers.yaml
 *.db
 runs/
 !examples/*.yaml
+
+# resume and cover letter copies staged for the browser to attach; never commit
+outbox/

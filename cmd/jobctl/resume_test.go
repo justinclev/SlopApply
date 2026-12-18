@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"github.com/justinclev/SlopApply/internal/jobs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -363,5 +365,165 @@ func TestResumeExportWritesVerifiedWordAndPdf(t *testing.T) {
 		if st, err := os.Stat(filepath.Join(dir, "runs", "acme", f)); err != nil || st.Size() == 0 {
 			t.Fatalf("%s not written", f)
 		}
+	}
+}
+
+func TestFormPlanCheckGateFlow(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	call(t, contactYAML, "contact", "save")
+	run := filepath.Join(dir, "runs", "acme")
+	os.MkdirAll(run, 0o700)
+	os.WriteFile(filepath.Join(run, "resume.pdf"), []byte("x"), 0o600)
+	j, _, _ := jobs.Add(dir, jobs.Job{URL: "https://a.example.com/1", FoundVia: "board search"})
+
+	schema := `{"fields":[{"id":"n","label":"Full name","type":"text","required":true},{"id":"e","label":"Email","type":"email","required":true},
+	{"id":"r","label":"Resume","type":"file","accept":".pdf","required":true},{"id":"w","label":"Are you authorized to work in the US?","type":"radio","required":true}]}`
+	code, out := call(t, schema, "form", "plan", "acme")
+	if code != 0 || !strings.Contains(out, `"needs_you"`) || strings.Contains(out, "Justin Example\",\n      \"status\": \"yours\"") {
+		t.Fatalf("plan: %d %s", code, out)
+	}
+	gate := func() int { c, _ := call(t, "", "form", "gate", "acme", "--job", j.ID); return c }
+	if gate() == 0 {
+		t.Fatal("gate opened with an open question, no check and no approval")
+	}
+	if c, _ := call(t, "", "form", "answer", "acme", "n", "x"); c == 0 {
+		t.Fatal("a ready field was overwritten")
+	}
+	call(t, "", "form", "answer", "acme", "w", "Yes", "--remember")
+	read := `{"fields":[{"id":"n","value":"Justin Example"},{"id":"e","value":"justin@example.com"},{"id":"r","value":"resume.pdf"},{"id":"w","value":"Yes"}]}`
+	if c, o := call(t, read, "form", "check", "acme"); c != 0 {
+		t.Fatalf("check: %s", o)
+	}
+	if gate() == 0 {
+		t.Fatal("gate opened before the job was approved")
+	}
+	jobs.SetStatus(dir, j.ID, "approved")
+	if gate() != 0 {
+		t.Fatal("gate stayed closed with everything in order")
+	}
+	// a page that shows something else closes it again
+	bad := strings.Replace(read, "justin@example.com", "someone@else.com", 1)
+	if c, _ := call(t, bad, "form", "check", "acme"); c == 0 {
+		t.Fatal("a wrong value passed the check")
+	}
+	if gate() == 0 {
+		t.Fatal("gate open after a failed check")
+	}
+	// the answer was remembered for next time, but still has to be confirmed
+	call(t, schema, "form", "plan", "acme")
+	if _, o := call(t, schema, "form", "plan", "acme"); !strings.Contains(o, `"library"`) {
+		t.Fatalf("remembered answer not offered: %s", o)
+	}
+}
+
+func TestPacketStageCopiesOnlyApprovedFiles(t *testing.T) {
+	dir, out := t.TempDir(), t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	t.Setenv("SLOPAPPLY_OUTBOX", out)
+	run := filepath.Join(dir, "runs", "acme")
+	os.MkdirAll(run, 0o700)
+	for _, f := range []string{"resume.docx", "resume.pdf", "resume.yaml", "form-plan.json"} {
+		os.WriteFile(filepath.Join(run, f), []byte(f), 0o600)
+	}
+	if code, o := call(t, "", "packet", "stage", "acme"); code != 0 {
+		t.Fatal(o)
+	}
+	got, _ := filepath.Glob(filepath.Join(out, "acme", "*"))
+	if len(got) != 2 {
+		t.Fatalf("staged %v, want only resume.docx and resume.pdf", got)
+	}
+	if code, _ := call(t, "", "packet", "stage", "../etc"); code == 0 {
+		t.Fatal("a path escape was accepted")
+	}
+	call(t, "", "packet", "unstage", "acme")
+	if _, err := os.Stat(filepath.Join(out, "acme")); err == nil {
+		t.Fatal("unstage left files behind")
+	}
+}
+
+func TestEveryAnswerIsSavedForLater(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	t.Setenv("SLOPAPPLY_OUTBOX", t.TempDir())
+	call(t, contactYAML, "contact", "save")
+	os.MkdirAll(filepath.Join(dir, "runs", "a"), 0o700)
+	os.MkdirAll(filepath.Join(dir, "runs", "b"), 0o700)
+	schema := `{"fields":[{"id":"w","label":"Are you authorized to work in the US?","type":"radio","required":true}]}`
+	call(t, schema, "form", "plan", "a")
+	call(t, "", "form", "answer", "a", "w", "Yes") // no --remember
+	_, o := call(t, "", "form", "library")
+	if !strings.Contains(o, `"count": 1`) {
+		t.Fatalf("answer not saved: %s", o)
+	}
+	_, o = call(t, schema, "form", "plan", "b")
+	if !strings.Contains(o, `"status": "library"`) || !strings.Contains(o, `"value": "Yes"`) {
+		t.Fatalf("saved answer not offered on the next form: %s", o)
+	}
+	if strings.Contains(o, `"needs_you": []`) {
+		t.Fatal("a saved answer was filled without the user confirming it")
+	}
+}
+
+func TestStageRefusesAFolderGitWouldCommit(t *testing.T) {
+	repo := t.TempDir()
+	if err := exec.Command("git", "-C", repo, "init", "-q").Run(); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	t.Setenv("SLOPAPPLY_OUTBOX", filepath.Join(repo, "outbox"))
+	os.MkdirAll(filepath.Join(dir, "runs", "a"), 0o700)
+	os.WriteFile(filepath.Join(dir, "runs", "a", "resume.pdf"), []byte("x"), 0o600)
+	if code, o := call(t, "", "packet", "stage", "a"); code == 0 || !strings.Contains(o, "not ignored") {
+		t.Fatalf("staged into a folder git would commit: %d %s", code, o)
+	}
+	os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("outbox/\n"), 0o600)
+	if code, o := call(t, "", "packet", "stage", "a"); code != 0 {
+		t.Fatalf("refused an ignored folder: %s", o)
+	}
+}
+
+func TestMultiPageFormAndForget(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	t.Setenv("SLOPAPPLY_OUTBOX", t.TempDir())
+	call(t, contactYAML, "contact", "save")
+	os.MkdirAll(filepath.Join(dir, "runs", "m"), 0o700)
+	j, _, _ := jobs.Add(dir, jobs.Job{URL: "https://a.example.com/m", FoundVia: "board search"})
+	jobs.SetStatus(dir, j.ID, "approved")
+	p1 := `{"fields":[{"id":"n","label":"Full name","type":"text","required":true}]}`
+	p2 := `{"fields":[{"id":"e","label":"Email","type":"email","required":true}]}`
+	call(t, p1, "form", "plan", "m", "--page", "1")
+	call(t, p2, "form", "plan", "m", "--page", "2")
+	gate := func() int { c, _ := call(t, "", "form", "gate", "m", "--job", j.ID); return c }
+	if c, o := call(t, `{"fields":[{"id":"n","value":"Justin Example"}]}`, "form", "check", "m", "--page", "1"); c != 0 {
+		t.Fatal(o)
+	}
+	if gate() == 0 {
+		t.Fatal("gate opened with page 2 unchecked")
+	}
+	if c, o := call(t, `{"fields":[{"id":"e","value":"justin@example.com"}]}`, "form", "check", "m", "--page", "2"); c != 0 {
+		t.Fatal(o)
+	}
+	if gate() != 0 {
+		t.Fatal("gate stayed closed with both pages checked")
+	}
+	// re-planning page 1 voids only page 1's check
+	call(t, p1, "form", "plan", "m", "--page", "1")
+	if gate() == 0 {
+		t.Fatal("gate stayed open after page 1 was re-planned")
+	}
+	// forget one saved answer
+	call(t, `{"fields":[{"id":"w","label":"Are you authorized to work?","type":"radio","required":true}]}`, "form", "plan", "m", "--page", "3")
+	call(t, "", "form", "answer", "m", "w", "Yes")
+	if c, _ := call(t, "", "form", "forget", "Are you authorized to work?"); c != 0 {
+		t.Fatal("forget failed")
+	}
+	if _, o := call(t, "", "form", "library"); !strings.Contains(o, `"count": 0`) {
+		t.Fatalf("answer not forgotten: %s", o)
+	}
+	if c, _ := call(t, "", "form", "forget", "never saved"); c == 0 {
+		t.Fatal("forgetting a missing answer succeeded")
 	}
 }

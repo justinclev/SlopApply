@@ -63,3 +63,24 @@ func TestAddJob(t *testing.T) {
 		t.Fatalf("%d jobs", len(all))
 	}
 }
+
+func TestJobStates(t *testing.T) {
+	dir := t.TempDir()
+	j, _, _ := Add(dir, Job{URL: "https://a.example.com/1", FoundVia: "board search"})
+	if _, err := SetStatus(dir, j.ID, "flying"); err == nil {
+		t.Fatal("unknown state accepted")
+	}
+	if _, err := SetStatus(dir, "job-nope", "picked"); err == nil {
+		t.Fatal("unknown job accepted")
+	}
+	if got, err := SetStatus(dir, j.ID, "applied"); err != nil || got.Status != "applied" {
+		t.Fatal(got, err)
+	}
+	if k, ok := Known(dir, "https://a.example.com/1"); !ok || k.Status != "applied" {
+		t.Fatal("status not kept")
+	}
+	// adding the same job again does not reset its state
+	if again, dup, _ := Add(dir, Job{URL: "https://a.example.com/1", FoundVia: "referral"}); !dup || again.Status != "applied" {
+		t.Fatalf("re-add reset the state: %+v", again)
+	}
+}

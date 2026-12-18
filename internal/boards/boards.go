@@ -40,6 +40,7 @@ type Client struct {
 	Greenhouse string
 	Ashby      string
 	Lever      string
+	Smart      string
 }
 
 func New() *Client {
@@ -52,6 +53,7 @@ func New() *Client {
 		Greenhouse: "https://boards-api.greenhouse.io",
 		Ashby:      "https://api.ashbyhq.com",
 		Lever:      "https://api.lever.co",
+		Smart:      "https://api.smartrecruiters.com",
 	}
 }
 
@@ -71,8 +73,10 @@ func (c *Client) Read(ctx context.Context, system, company string) ([]Posting, e
 		return c.ashby(ctx, company)
 	case "lever":
 		return c.lever(ctx, company)
+	case "smartrecruiters":
+		return c.smart(ctx, company)
 	}
-	return nil, fmt.Errorf("Unknown system %q. Use greenhouse, ashby or lever.", system)
+	return nil, fmt.Errorf("Unknown system %q. Use greenhouse, ashby, lever or smartrecruiters.", system)
 }
 
 func (c *Client) get(ctx context.Context, u string, out any) error {
@@ -217,4 +221,83 @@ func Text(s string) string {
 	s = spaces.ReplaceAllString(s, " ")
 	s = lines.ReplaceAllString(s, "\n")
 	return strings.TrimSpace(s)
+}
+
+// smart reads a SmartRecruiters company's public postings, a page at a time.
+// The list has no description; Detail returns one posting's text.
+func (c *Client) smart(ctx context.Context, co string) ([]Posting, error) {
+	var out []Posting
+	for offset := 0; offset < 2000; offset += 100 {
+		var r struct {
+			Total   int `json:"totalFound"`
+			Content []struct {
+				ID       string `json:"id"`
+				Name     string `json:"name"`
+				Released string `json:"releasedDate"`
+				Location struct {
+					Full   string `json:"fullLocation"`
+					Remote bool   `json:"remote"`
+					Hybrid bool   `json:"hybrid"`
+				} `json:"location"`
+				Employment struct {
+					Label string `json:"label"`
+				} `json:"typeOfEmployment"`
+			} `json:"content"`
+		}
+		u := fmt.Sprintf("%s/v1/companies/%s/postings?limit=100&offset=%d", c.Smart, url.PathEscape(co), offset)
+		if err := c.get(ctx, u, &r); err != nil {
+			return nil, err
+		}
+		for _, j := range r.Content {
+			wp := "onsite"
+			if j.Location.Remote {
+				wp = "remote"
+			} else if j.Location.Hybrid {
+				wp = "hybrid"
+			}
+			page := "https://jobs.smartrecruiters.com/" + url.PathEscape(co) + "/" + j.ID
+			out = append(out, Posting{System: "smartrecruiters", Company: co, ID: j.ID, Title: j.Name,
+				Location: j.Location.Full, Workplace: wp, Commitment: j.Employment.Label,
+				URL: page, ApplyURL: page, Posted: j.Released})
+		}
+		if len(r.Content) == 0 || offset+100 >= r.Total {
+			break
+		}
+	}
+	return out, nil
+}
+
+// SmartDetail returns one SmartRecruiters posting with its description as text
+// and the address its page and apply link really use.
+func (c *Client) SmartDetail(ctx context.Context, co, id string) (Posting, error) {
+	var r struct {
+		ID         string `json:"id"`
+		Name       string `json:"name"`
+		PostingURL string `json:"postingUrl"`
+		ApplyURL   string `json:"applyUrl"`
+		Released   string `json:"releasedDate"`
+		JobAd      struct {
+			Sections map[string]struct {
+				Title string `json:"title"`
+				Text  string `json:"text"`
+			} `json:"sections"`
+		} `json:"jobAd"`
+		Location struct {
+			Full string `json:"fullLocation"`
+		} `json:"location"`
+	}
+	if !token.MatchString(id) {
+		return Posting{}, fmt.Errorf("%q is not a valid posting id.", id)
+	}
+	if err := c.get(ctx, c.Smart+"/v1/companies/"+url.PathEscape(co)+"/postings/"+url.PathEscape(id), &r); err != nil {
+		return Posting{}, err
+	}
+	var sb strings.Builder
+	for _, k := range []string{"companyDescription", "jobDescription", "qualifications", "additionalInformation"} {
+		if s, ok := r.JobAd.Sections[k]; ok && s.Text != "" {
+			sb.WriteString(s.Title + "\n" + Text(s.Text) + "\n\n")
+		}
+	}
+	return Posting{System: "smartrecruiters", Company: co, ID: r.ID, Title: r.Name, Location: r.Location.Full,
+		URL: r.PostingURL, ApplyURL: r.ApplyURL, Posted: r.Released, Description: strings.TrimSpace(sb.String())}, nil
 }

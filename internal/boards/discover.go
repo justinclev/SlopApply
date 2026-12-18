@@ -120,6 +120,16 @@ func ParseURL(raw string) (system, board, jobID string, ok bool) {
 		if len(parts) >= 2 {
 			jobID = parts[1]
 		}
+	case "jobs.smartrecruiters.com", "careers.smartrecruiters.com":
+		system = "smartrecruiters"
+		if len(parts) >= 4 && parts[0] == "oneclick-ui" && parts[1] == "company" { // oneclick-ui/company/<Co>/publication/<uuid>
+			board = parts[2]
+		} else {
+			board = parts[0]
+			if len(parts) >= 2 {
+				jobID = strings.SplitN(parts[1], "-", 2)[0]
+			}
+		}
 	default:
 		return "", "", "", false
 	}
@@ -169,7 +179,7 @@ func (c *Client) Find(ctx context.Context, company string) []Board {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, slug := range Slugs(company) {
-		for _, sys := range []string{"greenhouse", "ashby", "lever"} {
+		for _, sys := range []string{"greenhouse", "ashby", "lever", "smartrecruiters"} {
 			wg.Add(1)
 			go func(sys, slug string) {
 				defer wg.Done()

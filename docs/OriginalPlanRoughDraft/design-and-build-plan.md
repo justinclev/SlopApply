@@ -245,6 +245,8 @@ Any mismatch stops the fill. The field log records each field’s label, its sta
 
 These fields are always yours, in every mode: EEO and demographic questions, disability and veteran status, work authorization and sponsorship, “I certify this is true” boxes, signatures, background-check consent, sign-ins, CAPTCHAs and new accounts. They are your own statements, and a wrong automated answer can void an application.
 
+**Built (first version of the filler, December 18, 2026).** The decisions are in Go and the clicking is the agent's. `jobctl form plan` takes the form as the browser agent read it and sorts every field: filled from your saved contact details or the approved files, yours (sponsorship, work authorization, demographic questions, agreements, salary, notice period, signatures, CAPTCHAs: matched before any other rule, so nothing can fill them), a written answer still to draft, unknown, a library answer you confirm, or skipped when optional. `form answer` records your answer, `form check` compares what the page shows with the plan (different value, wrong file, a required field empty, a skipped field the site filled in) and `form gate` says yes only when the job is approved, no field waits for you and the page passed a check against the current plan. Nothing in the tool presses Submit; the user does. Tested with fake values on the three systems\' real pages (see `docs/phase0-form-findings.md`) but not yet end to end on a real application, and not with file uploads.
+
 ### 8. Submit
 
 Two settings control where the tool waits for you. Both start at `need`, and the page always shows the current mode.

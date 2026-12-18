@@ -154,3 +154,32 @@ func PlainText(bs []Block) string {
 	}
 	return sb.String()
 }
+
+// Markdown is the layout for reading in a chat: the name as a title, section
+// headings, bold job and project headings, bullets and grouped skills.
+func Markdown(bs []Block) string {
+	var sb strings.Builder
+	for _, b := range bs {
+		switch b.Kind {
+		case KName:
+			fmt.Fprintf(&sb, "# %s\n\n", b.Text)
+		case KContact:
+			fmt.Fprintf(&sb, "%s\n\n", b.Text)
+		case KSection:
+			fmt.Fprintf(&sb, "\n---\n\n## %s\n\n", b.Text)
+		case KHeading:
+			fmt.Fprintf(&sb, "\n**%s**\n\n", b.Text)
+		case KBullet:
+			fmt.Fprintf(&sb, "- %s\n", b.Text)
+		case KSkills:
+			if b.Label != "" {
+				fmt.Fprintf(&sb, "**%s:** %s\n\n", b.Label, b.Text)
+			} else {
+				fmt.Fprintf(&sb, "%s\n\n", b.Text)
+			}
+		default:
+			fmt.Fprintf(&sb, "%s\n\n", b.Text)
+		}
+	}
+	return sb.String()
+}

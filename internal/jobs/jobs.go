@@ -15,7 +15,10 @@ import (
 
 // FoundVia is where the user found the job. It is kept apart from the
 // employer's posting and is never used to pick a misleading form answer.
-var FoundVia = []string{"linkedin", "glassdoor", "indeed", "referral", "company site", "other"}
+var FoundVia = []string{"linkedin", "glassdoor", "indeed", "referral", "company site", "board search", "other"}
+
+// States a job moves through. The user applies; the tool never does.
+var States = []string{"new", "picked", "prepared", "approved", "applied", "skipped", "rejected"}
 
 type Job struct {
 	ID       string `yaml:"id" json:"id"`
@@ -81,25 +84,62 @@ func Add(dir string, j Job) (Job, bool, error) {
 	j.Status = "new"
 	j.Added = time.Now().UTC().Format("2006-01-02")
 	all = append(all, j)
+	return j, false, save(dir, all)
+}
+
+// SetStatus moves a job to a new state.
+func SetStatus(dir, id, status string) (Job, error) {
+	ok := false
+	for _, s := range States {
+		ok = ok || s == status
+	}
+	if !ok {
+		return Job{}, fmt.Errorf("Unknown state %q. Use one of: %s.", status, strings.Join(States, ", "))
+	}
+	all, err := Load(dir)
+	if err != nil {
+		return Job{}, err
+	}
+	for i := range all {
+		if all[i].ID == id {
+			all[i].Status = status
+			return all[i], save(dir, all)
+		}
+	}
+	return Job{}, fmt.Errorf("No job with id %q.", id)
+}
+
+// Known returns the saved job for an address, if there is one.
+func Known(dir, url string) (Job, bool) {
+	all, _ := Load(dir)
+	for _, j := range all {
+		if j.URL == url && url != "" {
+			return j, true
+		}
+	}
+	return Job{}, false
+}
+
+func save(dir string, all []Job) error {
 	b, err := yaml.Marshal(store{all})
 	if err != nil {
-		return Job{}, false, err
+		return err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return Job{}, false, err
+		return err
 	}
 	tmp, err := os.CreateTemp(dir, FileName+".*.tmp")
 	if err != nil {
-		return Job{}, false, err
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	tmp.Chmod(0o600)
 	if _, err := tmp.Write(b); err != nil {
 		tmp.Close()
-		return Job{}, false, err
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return Job{}, false, err
+		return err
 	}
-	return j, false, os.Rename(tmp.Name(), filepath.Join(dir, FileName))
+	return os.Rename(tmp.Name(), filepath.Join(dir, FileName))
 }

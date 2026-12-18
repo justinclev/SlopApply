@@ -1,0 +1,22 @@
+name: "A short specific cover letter is ready"
+mode: cover
+posting: |
+  Senior Backend Engineer at Acme Corp. We build event-driven systems on Kubernetes.
+  You will design Go services, run CI/CD with GitLab CI, and work with PostgreSQL.
+  You thrive in a fast-paced, collaborative environment.
+  Requirements: 5+ years of backend experience, Go, Kubernetes, CI/CD.
+facts:
+  - {id: F1, type: summary, text: "Backend engineer with 8 years building APIs and data pipelines.", confirmed: true}
+  - {id: F2, type: role, employer: Acme Corp, title: Senior Engineer, start: "2019-03", end: present, text: "Senior Engineer at Acme Corp.", confirmed: true}
+  - {id: F3, type: achievement, employer: Acme Corp, title: Senior Engineer, start: "2019-03", text: "Built Go services that process 2M events per day on AWS EKS.", confirmed: true}
+  - {id: F4, type: achievement, employer: Acme Corp, title: Senior Engineer, start: "2019-03", text: "Helped migrate the build system to GitLab CI, cutting build time 40%.", confirmed: true}
+  - {id: F5, type: skill, text: Go, category: Languages, confirmed: true}
+  - {id: F6, type: skill, text: PostgreSQL, category: Databases, confirmed: true}
+  - {id: F7, type: skill, text: AWS, category: Cloud, confirmed: true}
+lines:
+  - {text: "Dear Acme Corp hiring team,", kind: boilerplate}
+  - {text: "I am a backend engineer with 8 years building APIs and data pipelines, which is the kind of work this role describes.", facts: [F1]}
+  - {text: "At Acme Corp I built Go services that process 2M events per day on AWS EKS.", facts: [F3]}
+  - {text: "Sincerely,", kind: boilerplate}
+expect:
+  ready: true

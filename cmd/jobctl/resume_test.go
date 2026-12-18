@@ -527,3 +527,158 @@ func TestMultiPageFormAndForget(t *testing.T) {
 		t.Fatal("forgetting a missing answer succeeded")
 	}
 }
+
+func TestMarkdownPreviewForChat(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	call(t, "facts:\n  - {id: F1, type: summary, text: Senior engineer., confirmed: true}\n  - {id: F2, type: skill, text: Go, category: Languages, confirmed: true}\n", "facts", "save")
+	call(t, contactYAML, "contact", "save")
+	doc := "lines:\n  - {text: Senior engineer., facts: [F1], section: summary}\n  - {text: Go, facts: [F2], kind: skill, section: skills}\n"
+	_, out := call(t, doc, "resume", "preview", "--markdown")
+	for _, want := range []string{"# Justin Example", "## SUMMARY", "## SKILLS", "**Languages:** Go"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("markdown missing %q:\n%s", want, out)
+		}
+	}
+	cover := "lines:\n  - {text: Dear Hiring Manager, kind: boilerplate}\n  - {text: Sincerely, kind: boilerplate}\n"
+	_, out = call(t, cover, "cover", "preview", "--markdown")
+	if !strings.HasPrefix(out, "# Justin Example") || !strings.HasSuffix(strings.TrimSpace(out), "Justin Example") {
+		t.Fatalf("cover letter not signed with the saved name:\n%s", out)
+	}
+}
+
+func TestHandoffHoldsTheGateUntilCleared(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	t.Setenv("SLOPAPPLY_OUTBOX", t.TempDir())
+	call(t, contactYAML, "contact", "save")
+	os.MkdirAll(filepath.Join(dir, "runs", "h"), 0o700)
+	j, _, _ := jobs.Add(dir, jobs.Job{URL: "https://a.example.com/h", FoundVia: "company site"})
+	jobs.SetStatus(dir, j.ID, "approved")
+	call(t, `{"fields":[{"id":"n","label":"Full name","type":"text","required":true}]}`, "form", "plan", "h")
+	call(t, `{"fields":[{"id":"n","value":"Justin Example"}]}`, "form", "check", "h")
+	gate := func() (int, string) { return call(t, "", "form", "gate", "h", "--job", j.ID) }
+	if c, o := gate(); c != 0 {
+		t.Fatalf("gate closed with nothing waiting: %s", o)
+	}
+	if c, _ := call(t, "", "form", "handoff", "h", "Solve the CAPTCHA on page 1"); c != 0 {
+		t.Fatal("handoff not recorded")
+	}
+	if c, o := gate(); c == 0 || !strings.Contains(o, "Solve the CAPTCHA") {
+		t.Fatalf("gate open while the user is needed: %s", o)
+	}
+	call(t, "", "form", "handoff", "h", "--done")
+	if c, _ := gate(); c == 0 {
+		t.Fatal("gate opened without a fresh check after the user acted")
+	}
+	call(t, `{"fields":[{"id":"n","value":"Justin Example"}]}`, "form", "check", "h")
+	if c, o := gate(); c != 0 {
+		t.Fatalf("gate stayed closed after done and a new check: %s", o)
+	}
+}
+
+const qualityBank = `facts:
+  - {id: F001, type: skill, text: Go, confirmed: true}
+  - {id: F002, type: achievement, employer: Acme, title: Engineer, start: "2020", text: "Improved the checkout flow.", confirmed: true}
+`
+
+func TestGapsCommandRefusesMadeUpTerms(t *testing.T) {
+	t.Setenv("SLOPAPPLY_DATA", t.TempDir())
+	call(t, qualityBank, "facts", "save")
+	in := "posting: |\n  We need Go and Rust.\nterms:\n  - {term: Go, required: true}\n  - {term: Rust}\n  - {term: COBOL}\n"
+	code, o := call(t, in, "gaps")
+	if code != 0 || !strings.Contains(o, `"covered"`) || !strings.Contains(o, "Rust") || !strings.Contains(o, "COBOL") {
+		t.Fatalf("%d %s", code, o)
+	}
+	var r struct {
+		Covered, Gaps []struct{ Term string }
+		Ignored       []string
+	}
+	json.Unmarshal([]byte(o), &r)
+	if len(r.Covered) != 1 || r.Covered[0].Term != "Go" || len(r.Gaps) != 1 || r.Gaps[0].Term != "Rust" || len(r.Ignored) != 1 || r.Ignored[0] != "COBOL" {
+		t.Fatalf("%+v", r)
+	}
+	if code, _ := call(t, "terms: []\n", "gaps"); code == 0 {
+		t.Fatal("an empty request was accepted")
+	}
+}
+
+func TestFactsCoachAmendAndAdd(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	call(t, qualityBank, "facts", "save")
+	_, o := call(t, "", "facts", "coach")
+	if !strings.Contains(o, "F002") || !strings.Contains(o, "no_number") {
+		t.Fatalf("coach found nothing: %s", o)
+	}
+	// changing a confirmed fact needs the user's approval
+	if code, o := call(t, "Improved checkout conversion by 12% by simplifying the flow in Go.", "facts", "amend", "F002"); code == 0 || !strings.Contains(o, "--allow-changes") {
+		t.Fatalf("a confirmed fact changed without approval: %s", o)
+	}
+	_, show := call(t, "", "facts", "show")
+	if !strings.Contains(show, "Improved the checkout flow.") {
+		t.Fatal("the refused change was saved")
+	}
+	if code, o := call(t, "Improved checkout conversion by 12% by simplifying the flow in Go.", "facts", "amend", "F002", "--allow-changes"); code != 0 || !strings.Contains(o, "Improved the checkout flow.") {
+		t.Fatalf("%d %s", code, o)
+	}
+	if bs, _ := filepath.Glob(filepath.Join(dir, "backups", "facts-*.yaml")); len(bs) < 1 {
+		t.Fatalf("amend did not back up the bank: %v", bs)
+	}
+	_, o = call(t, "", "facts", "coach")
+	if strings.Contains(o, "F002:no_number") || strings.Contains(o, `"fact": "F002",\n      "kind": "no_number"`) {
+		t.Fatalf("still asking about F002 after it got a number: %s", o)
+	}
+	if code, _ := call(t, "", "facts", "amend", "F999"); code == 0 {
+		t.Fatal("amended a fact that does not exist")
+	}
+	// add: unconfirmed unless the user said it is true
+	code, o := call(t, "{type: skill, text: Rust}", "facts", "add")
+	if code != 0 || !strings.Contains(o, `"id": "F003"`) || !strings.Contains(o, `"confirmed": false`) {
+		t.Fatalf("%d %s", code, o)
+	}
+	_, o = call(t, "{type: skill, text: Kubernetes}", "facts", "add", "--confirmed")
+	if !strings.Contains(o, `"id": "F004"`) || !strings.Contains(o, `"confirmed": true`) {
+		t.Fatal(o)
+	}
+	if code, _ := call(t, "{id: F001, type: skill, text: X}", "facts", "add"); code == 0 {
+		t.Fatal("a caller-chosen id was accepted")
+	}
+	// dismissing stops a question
+	call(t, "", "facts", "coach", "--dismiss", "F003:no_stack")
+}
+
+func TestReviewScoreEvalPromptAndGrade(t *testing.T) {
+	t.Setenv("SLOPAPPLY_DATA", t.TempDir())
+	lazy := "scores: {support: 2, keywords: 2, first_screen: 2, impact: 2, concision: 2, authenticity: 2}\ncomments: []\n"
+	code, o := call(t, lazy, "review", "score", "--mode", "resume")
+	if code != 0 || !strings.Contains(o, `"ready": true`) || !strings.Contains(o, `"total": 12`) {
+		t.Fatalf("%d %s", code, o)
+	}
+	if code, _ := call(t, "scores: {support: 2}\n", "review", "score", "--mode", "resume"); code == 0 {
+		t.Fatal("an incomplete review was accepted")
+	}
+	c := "../../evals/reviewer/02-stronger-verb.yaml"
+	_, p := call(t, "", "review", "eval-prompt", c)
+	if !strings.Contains(p, "Led the migration") || !strings.Contains(p, "Code signals") {
+		t.Fatalf("prompt: %s", p)
+	}
+	code, o = call(t, lazy, "review", "grade", c)
+	if code == 0 || !strings.Contains(o, "should have been flagged") {
+		t.Fatalf("a reviewer that approves everything passed: %s", o)
+	}
+	good := "scores: {support: 1, keywords: 2, first_screen: 2, impact: 2, concision: 2, authenticity: 2}\ncomments:\n  - {line: 7, dimension: support, blocking: true, issue: \"Says Led but F4 says Helped.\"}\n"
+	if code, o := call(t, good, "review", "grade", c); code != 0 || !strings.Contains(o, `"passed": true`) {
+		t.Fatalf("%d %s", code, o)
+	}
+}
+
+func TestReviewSignalsCommand(t *testing.T) {
+	t.Setenv("SLOPAPPLY_DATA", t.TempDir())
+	call(t, qualityBank, "facts", "save")
+	in := "posting: We thrive in a fast-paced collaborative environment daily.\nlines:\n  - {text: \"Improved the checkout flow in a fast-paced collaborative environment.\", facts: [F002]}\n"
+	code, o := call(t, in, "review", "signals", "--mode", "resume")
+	if code != 0 || !strings.Contains(o, "copied_from_posting") || !strings.Contains(o, "fast-paced collaborative environment") {
+		t.Fatalf("%d %s", code, o)
+	}
+}

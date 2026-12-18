@@ -57,6 +57,8 @@ const usage = `usage:
   jobctl form plan <run> [--page N]   read an application form as JSON on stdin ({"fields":[{id,label,type,required,options,accept}]}) and decide what goes in each field.
                         Fields are ready (from your contact details or approved files), yours (only you can answer), draft, unknown, library (your earlier answer, to confirm) or skip
   jobctl form answer <run> <field-id> <value>   record the user's answer for a field that needed one. Every answer is also saved for later forms
+  jobctl form handoff <run> "<what the user must do>"   record a step only the user can do (login, account, CAPTCHA, emailed code, a first-step upload, the final Submit). The gate stays closed until it is cleared
+  jobctl form handoff <run> --done   clear the waiting steps once the user says they did them; every page must then be checked again
   jobctl form remember <run>   save every answer the user gave on an earlier plan (for runs from before answers were saved automatically)
   jobctl form forget "<question>"   delete one saved answer (the question text, or its key from form library). Do this only when the user asks
   jobctl form library   how many answers are saved, and which questions (not the answers)
@@ -71,6 +73,16 @@ const usage = `usage:
   jobctl cover preview [--markdown]   same for a cover letter, signed with the saved name
   jobctl resume preview [--markdown]   read a tailored resume as YAML on stdin and print it as the user will see it, with the saved name and contact line on top.
                         Refuses if no contact details are saved
+  jobctl gaps   read YAML on stdin (posting: text, terms: [{term, aliases, required}], optional lines: the draft) and say which terms the posting uses that your
+                        confirmed facts show (covered), only an unconfirmed fact shows, or nothing shows (gaps, to ask the user about, never to write in). A term that is not in the posting is ignored
+  jobctl review score --mode resume|cover   read the reviewer's YAML (scores 0-2 per dimension, comments) on stdin; check it is complete and evidenced, and compute the total and ready from it
+  jobctl review signals --mode resume|cover   read YAML on stdin (posting, lines) and measure what a reviewer would guess at: runs of words copied from the posting, what the first screen shows, length
+  jobctl review eval-prompt <case>   print the prompt to send the reviewer for a seeded test case in evals/reviewer/
+  jobctl review grade <case>   read the reviewer's answer on stdin and say whether it did what the case requires
+  jobctl facts coach [--limit N] [--dismiss F012:no_number]   list facts a resume can do little with (no number, no starting point, weak opening, no tools named, duplicates), each as a question for the user.
+                        --dismiss stops asking about one finding
+  jobctl facts amend <id> [--allow-changes]   replace one fact's text with the new text on stdin. Changing a confirmed fact needs --allow-changes, only when the user approved the exact new wording
+  jobctl facts add [--confirmed]   add one fact (YAML on stdin, no id). It is unconfirmed unless --confirmed, which is only for a fact the user just said is true
   jobctl facts save [--allow-changes]   read the fact bank as YAML on stdin, check it, and save it if it passes. A save that would remove a fact,
                         or change or unconfirm a confirmed one, is refused unless --allow-changes is given. Every save backs up the previous bank first
 `
@@ -107,6 +119,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) >= 2 && args[0] == "board" {
 		return boardCmd(args[1:], stdout, stderr)
+	}
+	if len(args) == 1 && args[0] == "gaps" {
+		return gapsCmd(stdin, stdout, stderr)
+	}
+	if len(args) >= 1 && args[0] == "review" {
+		return reviewCmd(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) >= 1 && args[0] == "packet" {
 		return stageCmd(args[1:], stdout, stderr)
@@ -150,6 +168,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return factsSave(false, stdin, stdout, stderr)
 		case args[1] == "save" && len(args) == 3 && args[2] == "--allow-changes":
 			return factsSave(true, stdin, stdout, stderr)
+		case args[1] == "coach":
+			return factsCoachCmd(args[2:], stdout, stderr)
+		case args[1] == "amend" && (len(args) == 3 || (len(args) == 4 && args[3] == "--allow-changes")):
+			return factsAmendCmd(args[2], len(args) == 4, stdin, stdout, stderr)
+		case args[1] == "add" && (len(args) == 2 || (len(args) == 3 && args[2] == "--confirmed")):
+			return factsAddCmd(len(args) == 3, stdin, stdout, stderr)
 		}
 	}
 	fmt.Fprint(stderr, usage)

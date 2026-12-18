@@ -624,3 +624,15 @@ Pages opened on December 17, 2026, unless a cached copy date is noted.
 - [Claude Code error reference](https://code.claude.com/docs/en/errors)
 - [Does Glassdoor have an API? (jobspipe)](https://jobspipe.dev/blog/does-glassdoor-have-an-api), third-party, unverified
 - [Codex design audit with Claude’s comments](codex-design-audit.md), rounds 1 and 2
+
+
+## Built: resume quality (December 2026)
+
+Research notes and sources are in `docs/research/resume-quality.md`. What it added, all in code that never names a skill, company or tool:
+
+- **Keyword plan** (`jobctl gaps`). The model reads the posting and proposes terms; code drops any that are not in the posting, then sorts them into covered (a confirmed fact shows it), unconfirmed, and gaps. Covered terms go to the writers with the posting's own wording. Gaps are put to the user; a yes becomes a confirmed fact in their words. A gap is never written into a draft.
+- **Fact coach** (`jobctl facts coach|amend|add`). Finds facts a resume can do little with (no number, no starting point, weak opening, no tools named, duplicates) and asks the user. Only the user's answer can change a fact, and a confirmed fact changes only with `--allow-changes` after they approve the exact wording. Findings can be dismissed.
+- **Reviewer** (`jobctl review score|signals`). Six scored dimensions for a resume (four for a cover letter), a comment required for every mark down, and `ready` computed in code: no blocking comment and no zero. Code also measures what a model would guess at: runs of posting words copied into a line, what the first screen shows, and cover letter length.
+- **Reviewer tests** (`evals/reviewer/`, `jobctl review eval-prompt|grade`). Seven seeded drafts with a made-up person: a stronger verb, an invented tool, wider scope, a copied phrase, unstated admiration, plus a fair keyword swap and a clean cover letter that must not be blocked. A Go test checks every seeded draft passes the code check (so the reviewer sees it) and that a reviewer who approves everything fails. Running the real reviewer against them is a manual step in the skill after any prompt or model change.
+- **Cover letter**: about half a page, addressed to the company, hard limit 260 words.
+- **Not done**: a reviewer from a different model family than the tailor (both are Sonnet), and a measured score of how the reviewer compares with human labels.

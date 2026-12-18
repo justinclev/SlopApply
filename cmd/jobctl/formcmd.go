@@ -93,7 +93,7 @@ func formCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}{len(lib), qs})
 	}
 	if len(args) < 2 {
-		return refuse("Use: form plan|answer|remember|check|gate <run> ...")
+		return refuse("Use: form plan|answer|handoff|remember|check|gate <run> ...")
 	}
 	dir, ok := dataDir(stderr)
 	if !ok {
@@ -174,6 +174,26 @@ func formCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return writeJSON(stdout, stderr, struct {
 			StillOpen int `json:"still_open"`
 		}{len(p.Open())})
+	case "handoff":
+		// form handoff <run> "<what the user must do>"   or   form handoff <run> --done
+		if len(args) == 3 && args[2] == "--done" {
+			if err := form.ClearHandoffs(dir, run); err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			os.Remove(runPath(dir, run, "form-check.json")) // the page changed while the user worked: check again
+			return writeJSON(stdout, stderr, saveResult{Saved: true, Problems: []string{}})
+		}
+		if len(args) != 3 || args[2] == "" {
+			return refuse(`Use: form handoff <run> "<what the user must do>" or form handoff <run> --done`)
+		}
+		if err := form.AddHandoff(dir, run, args[2]); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return writeJSON(stdout, stderr, struct {
+			Waiting []form.Handoff `json:"waiting_on_user"`
+		}{form.LoadHandoffs(dir, run)})
 	case "remember":
 		// form remember <run>: keep every answer the user gave on this run's plan
 		p, err := loadPlan(dir, run)
@@ -250,6 +270,9 @@ func formCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		pages := map[string]pageCheck{}
 		if b, err := os.ReadFile(runPath(dir, run, "form-check.json")); err == nil {
 			json.Unmarshal(b, &pages)
+		}
+		for _, h := range form.LoadHandoffs(dir, run) {
+			why = append(why, "Waiting on the user: "+h.What)
 		}
 		for _, n := range p.Pages() {
 			if c, ok := pages[strconv.Itoa(n)]; !ok || !c.OK || c.PlanHash != p.OnPage(n).Hash() {

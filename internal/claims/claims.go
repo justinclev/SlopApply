@@ -15,7 +15,9 @@ import (
 type Line struct {
 	Text  string   `yaml:"text" json:"text"`
 	Facts []string `yaml:"facts" json:"facts"`
-	Kind  string   `yaml:"kind,omitempty" json:"kind,omitempty"` // "skill" for a skills-list item
+	Kind  string   `yaml:"kind,omitempty" json:"kind,omitempty"` // "skill" for a skills-list item; "boilerplate" for a greeting or sign-off
+	// Section is layout only (summary, experience, skills, ...); it is not checked.
+	Section string `yaml:"section,omitempty" json:"section,omitempty"`
 }
 
 type Document struct {
@@ -34,6 +36,13 @@ type Result struct {
 
 type Options struct {
 	MaxWords int // 0 means no limit
+
+	// Resume turns on the rules for editing the master resume: every
+	// confirmed fact stays, each line keeps most of its original words, and
+	// each bullet sits under its own job's heading.
+	Resume  bool
+	MinKept float64 // share of the original's words a line must keep; 0 means 0.6
+	MaxGrow int     // extra words a line may gain over the original; 0 means 8
 }
 
 var number = regexp.MustCompile(`\d[\d,]*(?:\.\d+)?`)
@@ -65,6 +74,12 @@ func Check(bank facts.Bank, doc Document, opt Options) Result {
 			add(i, "Repeats line %d.", seen[k])
 		} else {
 			seen[k] = i
+		}
+		if l.Kind == "boilerplate" {
+			if len(l.Facts) != 0 || len(strings.Fields(text)) > 12 || number.MatchString(text) {
+				add(i, "Boilerplate must be a short greeting or sign-off (12 words at most), with no figures and no facts.")
+			}
+			continue
 		}
 		if len(l.Facts) == 0 {
 			add(i, "The line cites no fact, so nothing backs it.")
@@ -103,6 +118,9 @@ func Check(bank facts.Bank, doc Document, opt Options) Result {
 		if employers(cited) > 1 {
 			add(i, "Cites facts from different employers, so it may credit the wrong job.")
 		}
+	}
+	if opt.Resume {
+		checkResume(byID, bank, doc, opt, add)
 	}
 	if opt.MaxWords > 0 && words > opt.MaxWords {
 		add(0, "The document has %d words; the limit is %d.", words, opt.MaxWords)

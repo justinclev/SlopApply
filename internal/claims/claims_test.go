@@ -80,3 +80,19 @@ func TestDuplicateAndLength(t *testing.T) {
 		t.Fatal("an empty document must not pass")
 	}
 }
+
+func TestBoilerplate(t *testing.T) {
+	ok := Check(bank, Document{Lines: []Line{{Text: "Dear Hiring Manager,", Kind: "boilerplate"}}}, Options{})
+	if !ok.OK {
+		t.Fatal(problems(ok))
+	}
+	for name, l := range map[string]Line{
+		"claim hidden in boilerplate": {Text: "I have ten years of Go experience and a great track record with teams.", Kind: "boilerplate"},
+		"figure":                      {Text: "Sincerely, 10x Engineer", Kind: "boilerplate"},
+		"with facts":                  {Text: "Sincerely,", Kind: "boilerplate", Facts: []string{"F001"}},
+	} {
+		if r := Check(bank, Document{Lines: []Line{l}}, Options{}); r.OK {
+			t.Errorf("%s: should be refused", name)
+		}
+	}
+}

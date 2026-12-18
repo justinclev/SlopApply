@@ -14,6 +14,7 @@ import (
 	"strconv"
 
 	"github.com/justinclev/SlopApply/internal/claims"
+	"github.com/justinclev/SlopApply/internal/draft"
 	"github.com/justinclev/SlopApply/internal/facts"
 	"github.com/justinclev/SlopApply/internal/profile"
 	"github.com/justinclev/SlopApply/internal/resume"
@@ -27,7 +28,9 @@ const usage = `usage:
   jobctl resume show    say whether a resume is saved (file, size, sha256), as JSON
   jobctl resume text    print the saved resume as plain text
   jobctl facts show     print the fact bank and how many facts are confirmed, as JSON
-  jobctl claims check [--max-words N]   read a tailored document as YAML on stdin and check every line against your confirmed facts, as JSON
+  jobctl claims check [--mode resume|cover] [--max-words N]   read a tailored document as YAML on stdin and check every line against your confirmed facts, as JSON.
+                        --mode resume also requires every confirmed fact to stay, light edits only, and bullets under their own job
+  jobctl draft save <job> <resume|cover>   check the document on stdin against your facts, and save it as the approved draft for that job only if it passes
   jobctl facts save     read the fact bank as YAML on stdin, check it, and save it if it passes
 `
 
@@ -46,6 +49,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) >= 1 && args[0] == "resume" {
 		return resumeCmd(args[1:], stdout, stderr)
+	}
+	if len(args) == 3 && args[0] == "draft" && args[1] == "save" {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	if len(args) == 4 && args[0] == "draft" && args[1] == "save" {
+		return draftSave(args[2], args[3], stdin, stdout, stderr)
 	}
 	if len(args) >= 2 && args[0] == "claims" && args[1] == "check" {
 		return claimsCheck(args[2:], stdin, stdout, stderr)
@@ -233,19 +243,37 @@ func writeJSON(stdout, stderr io.Writer, v any) int {
 }
 
 func claimsCheck(flags []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return claimsRun(flags, stdin, stdout, stderr, nil)
+}
+
+// claimsRun checks a document read from stdin. If keep is not nil, it gets
+// the raw document bytes once they pass.
+func claimsRun(flags []string, stdin io.Reader, stdout, stderr io.Writer, keep func([]byte) int) int {
 	var opt claims.Options
-	switch {
-	case len(flags) == 0:
-	case len(flags) == 2 && flags[0] == "--max-words":
-		n, err := strconv.Atoi(flags[1])
-		if err != nil || n <= 0 {
-			fmt.Fprintln(stderr, "--max-words needs a positive number")
+	for len(flags) > 0 {
+		if len(flags) < 2 {
+			fmt.Fprint(stderr, usage)
 			return 2
 		}
-		opt.MaxWords = n
-	default:
-		fmt.Fprint(stderr, usage)
-		return 2
+		switch flags[0] {
+		case "--max-words":
+			n, err := strconv.Atoi(flags[1])
+			if err != nil || n <= 0 {
+				fmt.Fprintln(stderr, "--max-words needs a positive number")
+				return 2
+			}
+			opt.MaxWords = n
+		case "--mode":
+			if flags[1] != "resume" && flags[1] != "cover" {
+				fmt.Fprintln(stderr, "--mode must be resume or cover")
+				return 2
+			}
+			opt.Resume = flags[1] == "resume"
+		default:
+			fmt.Fprint(stderr, usage)
+			return 2
+		}
+		flags = flags[2:]
 	}
 	dir, ok := dataDir(stderr)
 	if !ok {
@@ -273,9 +301,33 @@ func claimsCheck(flags []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return 1
 	}
 	res := claims.Check(bank, doc, opt)
-	writeJSON(stdout, stderr, res)
+	if !res.OK || keep == nil {
+		writeJSON(stdout, stderr, res)
+	}
 	if !res.OK {
 		return 1
 	}
+	if keep != nil {
+		return keep(b)
+	}
 	return 0
+}
+
+func draftSave(job, kind string, stdin io.Reader, stdout, stderr io.Writer) int {
+	var flags []string
+	if kind == "resume" {
+		flags = []string{"--mode", "resume"} // a saved resume always meets the resume rules
+	}
+	return claimsRun(flags, stdin, stdout, stderr, func(doc []byte) int {
+		dir, ok := dataDir(stderr)
+		if !ok {
+			return 1
+		}
+		s, err := draft.Save(dir, job, kind, doc)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return writeJSON(stdout, stderr, s)
+	})
 }

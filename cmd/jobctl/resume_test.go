@@ -178,3 +178,50 @@ func TestClaimsCheckNeedsFactBank(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 }
+
+func TestDraftSave(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	call(t, "facts:\n  - {id: F1, type: skill, text: Go, confirmed: true}\n", "facts", "save")
+	ok := "lines:\n  - {text: Go, facts: [F1], kind: skill, section: skills}\n"
+	code, out := call(t, ok, "draft", "save", "acme-go-engineer", "resume")
+	if code != 0 || !strings.Contains(out, `"sha256"`) {
+		t.Fatalf("save: %d %s", code, out)
+	}
+	fi, err := os.Stat(filepath.Join(dir, "runs", "acme-go-engineer", "resume.yaml"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("draft file: %v %v", err, fi)
+	}
+	// a document that fails the claim check is never saved
+	bad := "lines:\n  - {text: Rust, facts: [F1], kind: skill}\n"
+	if code, _ := call(t, bad, "draft", "save", "acme-go-engineer", "cover"); code == 0 {
+		t.Fatal("a failing document was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "runs", "acme-go-engineer", "cover.yaml")); !os.IsNotExist(err) {
+		t.Fatal("a failing document was written")
+	}
+	for _, job := range []string{"../escape", "Has Caps", "", "a/b"} {
+		if code, _ := call(t, ok, "draft", "save", job, "resume"); code == 0 {
+			t.Errorf("job name %q accepted", job)
+		}
+	}
+	if code, _ := call(t, ok, "draft", "save", "acme", "poem"); code == 0 {
+		t.Error("unknown kind accepted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "escape")); err == nil {
+		t.Fatal("wrote outside runs/")
+	}
+}
+
+func TestProjectsNeedNoDates(t *testing.T) {
+	t.Setenv("SLOPAPPLY_DATA", t.TempDir())
+	in := "facts:\n  - {id: F1, type: role, employer: Personal Project, title: GoGuardLib, text: A Go library.}\n" +
+		"  - {id: F2, type: achievement, employer: Personal Project, title: GoGuardLib, text: Built it.}\n"
+	if code, out := call(t, in, "facts", "save"); code != 0 {
+		t.Fatalf("a project without dates was refused: %s", out)
+	}
+	job := "facts:\n  - {id: F1, type: achievement, employer: Acme, title: Engineer, text: Built it.}\n"
+	if code, _ := call(t, job, "facts", "save"); code == 0 {
+		t.Fatal("a job achievement without a start date was accepted")
+	}
+}

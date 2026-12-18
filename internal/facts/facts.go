@@ -16,7 +16,11 @@ import (
 
 const FileName = "facts.yaml"
 
-var Types = []string{"role", "achievement", "skill", "education", "certification", "other"}
+// PersonalProject is the employer the bank gives to personal projects. They
+// carry no dates, because a resume does not show any for them.
+const PersonalProject = "Personal Project"
+
+var Types = []string{"role", "achievement", "skill", "education", "certification", "summary", "other"}
 
 // Fact is one true statement. Outcome, Metric and Evidence are optional so
 // the first pass can be filled in one sitting.
@@ -33,6 +37,9 @@ type Fact struct {
 	Evidence  string `yaml:"evidence,omitempty" json:"evidence,omitempty"`
 	Source    string `yaml:"source,omitempty" json:"source,omitempty"` // where it came from, e.g. resume
 	Confirmed bool   `yaml:"confirmed" json:"confirmed"`               // the user checked it is true
+	// Optional marks a fact the tailor may leave off a resume. Every other
+	// confirmed fact must stay on it.
+	Optional bool `yaml:"optional,omitempty" json:"optional,omitempty"`
 }
 
 type Bank struct {
@@ -110,8 +117,13 @@ func (b Bank) Validate() []string {
 		// An achievement or role with no employer, title and date could be
 		// attached to the wrong job, which is how a false claim gets in.
 		if f.Type == "achievement" || f.Type == "role" {
-			if f.Employer == "" || f.Title == "" || f.Start == "" {
-				errs = append(errs, who+": a "+f.Type+" needs employer, title and start date.")
+			project := strings.EqualFold(f.Employer, PersonalProject)
+			if f.Employer == "" || f.Title == "" || (f.Start == "" && !project) {
+				if project {
+					errs = append(errs, who+": a "+f.Type+" needs employer and title.")
+				} else {
+					errs = append(errs, who+": a "+f.Type+" needs employer, title and start date.")
+				}
 			}
 		}
 	}

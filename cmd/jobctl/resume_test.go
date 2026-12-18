@@ -344,3 +344,24 @@ func TestResumeAlwaysCarriesTheContactLine(t *testing.T) {
 		t.Fatalf("save with contact: %s", o)
 	}
 }
+
+func TestResumeExportWritesVerifiedWordAndPdf(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SLOPAPPLY_DATA", dir)
+	call(t, "facts:\n  - {id: F1, type: summary, text: Senior engineer., confirmed: true}\n  - {id: F2, type: skill, text: Go, category: Languages, confirmed: true}\n", "facts", "save")
+	call(t, contactYAML, "contact", "save")
+	doc := "lines:\n  - {text: Senior engineer., facts: [F1], section: summary}\n  - {text: Go, facts: [F2], kind: skill, section: skills}\n"
+	if code, _ := call(t, "", "resume", "export", "acme"); code == 0 {
+		t.Fatal("export with no approved resume should fail")
+	}
+	call(t, doc, "draft", "save", "acme", "resume")
+	code, out := call(t, "", "resume", "export", "acme")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	for _, f := range []string{"resume.docx", "resume.pdf"} {
+		if st, err := os.Stat(filepath.Join(dir, "runs", "acme", f)); err != nil || st.Size() == 0 {
+			t.Fatalf("%s not written", f)
+		}
+	}
+}

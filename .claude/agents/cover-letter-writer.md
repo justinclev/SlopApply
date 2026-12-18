@@ -23,7 +23,7 @@ lines:
 ```
 
 - Each paragraph of the body is one line and cites the fact IDs it rests on. Keep it to three or four short paragraphs.
-- Greeting and sign-off lines are `kind: boilerplate`: at most 12 words, no figures, no facts. The sign-off carries no name; the user adds it.
+- Greeting and sign-off lines are `kind: boilerplate`: at most 12 words, no figures, no facts. The sign-off carries no name; code adds the user's saved name under it.
 
 ## Rules
 

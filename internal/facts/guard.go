@@ -27,7 +27,7 @@ func Guard(old, next Bank) []string {
 			ps = append(ps, fmt.Sprintf("%s would be removed from the fact bank.", o.ID))
 		case o.Confirmed && !n.Confirmed:
 			ps = append(ps, fmt.Sprintf("%s is confirmed, and this change would unconfirm it.", o.ID))
-		case o.Confirmed && n != o:
+		case o.Confirmed && !sameApartFromNewCategory(o, n):
 			ps = append(ps, fmt.Sprintf("%s is confirmed, and this change would alter it.", o.ID))
 		}
 	}
@@ -61,4 +61,14 @@ func Backup(dir string) (string, error) {
 		return "", err
 	}
 	return dst, out.Close()
+}
+
+// sameApartFromNewCategory is true if the facts are identical, or differ only
+// in a category being set where there was none. A category is layout, not a
+// claim, so giving a skill one is not a change to what it says.
+func sameApartFromNewCategory(old, next Fact) bool {
+	if old.Category == "" {
+		next.Category = ""
+	}
+	return next == old
 }

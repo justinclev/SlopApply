@@ -40,6 +40,9 @@ type Fact struct {
 	// Optional marks a fact the tailor may leave off a resume. Every other
 	// confirmed fact must stay on it.
 	Optional bool `yaml:"optional,omitempty" json:"optional,omitempty"`
+	// Category groups a skill on the resume (Languages, Databases, ...). It is
+	// layout only: it says nothing about the user.
+	Category string `yaml:"category,omitempty" json:"category,omitempty"`
 }
 
 type Bank struct {

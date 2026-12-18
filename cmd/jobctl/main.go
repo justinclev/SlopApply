@@ -7,16 +7,24 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
+	"time"
 
+	"github.com/justinclev/SlopApply/internal/boards"
 	"github.com/justinclev/SlopApply/internal/claims"
 	"github.com/justinclev/SlopApply/internal/contact"
 	"github.com/justinclev/SlopApply/internal/draft"
 	"github.com/justinclev/SlopApply/internal/facts"
+	"github.com/justinclev/SlopApply/internal/fit"
+	"github.com/justinclev/SlopApply/internal/jobs"
 	"github.com/justinclev/SlopApply/internal/profile"
 	"github.com/justinclev/SlopApply/internal/render"
 	"github.com/justinclev/SlopApply/internal/resume"
@@ -35,6 +43,19 @@ const usage = `usage:
   jobctl draft save <job> <resume|cover>   check the document on stdin against your facts, and save it as the approved draft for that job only if it passes
   jobctl contact show   print your saved name and contact line, as JSON
   jobctl contact save   read name, location, phone, email and links as YAML on stdin and save them
+  jobctl board read --system greenhouse|ashby|lever --company <board name> [--match word,word] [--limit N] [--id <job id> | --full]
+                        read the open jobs on one company's public board. --match keeps jobs whose title or location contains any of the whole words.
+                        Without --full the job descriptions are left out; --id returns one job with its description
+  jobctl board from-url <address>...   learn employer boards from Greenhouse, Lever or Ashby job addresses (for example from web search results) and remember them
+  jobctl board find --company <name>   look for a company's board on the three systems by its likely names, and remember what exists
+  jobctl board list   list the boards learned so far (there is no built-in list)
+  jobctl search --match word,word [--in-text word,word] [--limit N]   read every remembered board, keep jobs whose title or location has any whole word, drop duplicates, newest first.
+                        --in-text also requires the description to contain one of the words (for a tech stack: golang,kubernetes). Reports how many boards were read, how many failed and how many jobs were on them
+  jobctl job check-url <address>   say whether the address may be fetched (https only; never LinkedIn, Glassdoor or Indeed; never a local or private address)
+  jobctl job add --url <address> --found-via <where> [--title T --company C --location L]   record a job you found yourself; --found-via is linkedin, glassdoor, indeed, referral, "company site" or other
+  jobctl job list   list the jobs you have added
+  jobctl cover export <job>   same for the approved cover letter (one page)
+  jobctl resume export <job>   write the approved resume for a job as resume.docx and resume.pdf in its runs folder, after checking both say exactly what was approved
   jobctl resume preview   read a tailored resume as YAML on stdin and print it as the user will see it, with the saved name and contact line on top.
                         Refuses if no contact details are saved
   jobctl facts save [--allow-changes]   read the fact bank as YAML on stdin, check it, and save it if it passes. A save that would remove a fact,
@@ -61,6 +82,24 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		case "save":
 			return contactSave(stdin, stdout, stderr)
 		}
+	}
+	if len(args) == 3 && args[0] == "resume" && args[1] == "export" {
+		return resumeExport(args[2], "resume", stdout, stderr)
+	}
+	if len(args) >= 2 && args[0] == "board" && args[1] == "read" {
+		return boardRead(args[2:], stdout, stderr)
+	}
+	if len(args) >= 2 && args[0] == "board" {
+		return boardCmd(args[1:], stdout, stderr)
+	}
+	if len(args) >= 1 && args[0] == "search" {
+		return searchCmd(args[1:], stdout, stderr)
+	}
+	if len(args) >= 2 && args[0] == "job" {
+		return jobCmd(args[1:], stdout, stderr)
+	}
+	if len(args) == 3 && args[0] == "cover" && args[1] == "export" {
+		return resumeExport(args[2], "cover", stdout, stderr)
 	}
 	if len(args) == 2 && args[0] == "resume" && args[1] == "preview" {
 		return resumePreview(stdin, stdout, stderr)
@@ -455,6 +494,390 @@ func resumePreview(stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Could not read the document:", err)
 		return 1
 	}
-	fmt.Fprint(stdout, render.ResumeText(c, doc))
+	fmt.Fprint(stdout, render.ResumeText(c, doc, bankCategories(stderr)))
 	return 0
+}
+
+// bankCategories returns a lookup from a skill fact's ID to its category.
+func bankCategories(stderr io.Writer) func(string) string {
+	dir, ok := dataDir(stderr)
+	if !ok {
+		return nil
+	}
+	bank, _, err := facts.Load(dir)
+	if err != nil {
+		return nil
+	}
+	m := map[string]string{}
+	for _, f := range bank.Facts {
+		m[f.ID] = f.Category
+	}
+	return func(id string) string { return m[id] }
+}
+
+// resumeExport writes the approved resume for a job as Word and PDF files,
+// then reads both back and refuses to keep them unless they say exactly what
+// the approved text says.
+func resumeExport(job, kind string, stdout, stderr io.Writer) int {
+	c, ok := requireContact(stdout, stderr)
+	if !ok {
+		return 1
+	}
+	dir, ok := dataDir(stderr)
+	if !ok {
+		return 1
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "runs", job, kind+".yaml"))
+	if err != nil {
+		fmt.Fprintln(stderr, "No approved resume saved for that job. Approve and save it first.")
+		return 1
+	}
+	var doc claims.Document
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		fmt.Fprintln(stderr, "Could not read the saved resume:", err)
+		return 1
+	}
+	blocks := render.Layout(c, doc, bankCategories(stderr))
+	if kind == "cover" {
+		blocks = render.LetterLayout(c, doc)
+	}
+	docx, err := render.Docx(blocks)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	pdf, pages, err := render.Pdf(blocks)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	var problems []string
+	got, err := render.DocxLines(docx)
+	want := render.Lines(blocks)
+	if err != nil || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		problems = append(problems, "The Word file does not match the approved text.")
+	}
+	if render.PdfText(pdf) != render.PdfExpect(blocks) {
+		problems = append(problems, "The PDF does not match the approved text.")
+	}
+	if limit := map[string]int{"resume": 2, "cover": 1}[kind]; pages > limit {
+		problems = append(problems, fmt.Sprintf("The %s runs to %d pages; the limit is %d.", kind, pages, limit))
+	}
+	if len(problems) > 0 {
+		writeJSON(stdout, stderr, saveResult{Problems: problems})
+		return 1
+	}
+	out := filepath.Join(dir, "runs", job)
+	if err := os.WriteFile(filepath.Join(out, kind+".docx"), docx, 0o600); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if err := os.WriteFile(filepath.Join(out, kind+".pdf"), pdf, 0o600); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return writeJSON(stdout, stderr, struct {
+		Docx  string `json:"docx"`
+		Pdf   string `json:"pdf"`
+		Pages int    `json:"pages"`
+	}{filepath.Join(out, kind+".docx"), filepath.Join(out, kind+".pdf"), pages})
+}
+
+func jobCmd(args []string, stdout, stderr io.Writer) int {
+	dir, ok := dataDir(stderr)
+	if !ok {
+		return 1
+	}
+	refuse := func(msg string) int {
+		writeJSON(stdout, stderr, saveResult{Problems: []string{msg}})
+		return 1
+	}
+	switch args[0] {
+	case "list":
+		all, err := jobs.Load(dir)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		if all == nil {
+			all = []jobs.Job{}
+		}
+		return writeJSON(stdout, stderr, struct {
+			Jobs []jobs.Job `json:"jobs"`
+		}{all})
+	case "check-url":
+		if len(args) != 2 {
+			return refuse("Give one address.")
+		}
+		clean, err := jobs.CheckURL(args[1], jobs.SystemResolver)
+		if err != nil {
+			return refuse(err.Error())
+		}
+		return writeJSON(stdout, stderr, struct {
+			OK  bool   `json:"ok"`
+			URL string `json:"url"`
+		}{true, clean})
+	case "add":
+		var j jobs.Job
+		raw := ""
+		rest := args[1:]
+		for i := 0; i+1 < len(rest); i += 2 {
+			switch rest[i] {
+			case "--url":
+				raw = rest[i+1]
+			case "--found-via":
+				j.FoundVia = rest[i+1]
+			case "--title":
+				j.Title = rest[i+1]
+			case "--company":
+				j.Company = rest[i+1]
+			case "--location":
+				j.Location = rest[i+1]
+			default:
+				return refuse("Unknown option " + rest[i])
+			}
+		}
+		if len(rest)%2 != 0 {
+			return refuse("Every option needs a value.")
+		}
+		if raw != "" {
+			clean, err := jobs.CheckURL(raw, jobs.SystemResolver)
+			if err != nil {
+				return refuse(err.Error())
+			}
+			j.URL = clean
+		}
+		saved, dup, err := jobs.Add(dir, j)
+		if err != nil {
+			return refuse(err.Error())
+		}
+		return writeJSON(stdout, stderr, struct {
+			Job       jobs.Job `json:"job"`
+			Duplicate bool     `json:"already_added"`
+		}{saved, dup})
+	}
+	return refuse("Unknown job command.")
+}
+
+func boardRead(args []string, stdout, stderr io.Writer) int {
+	refuse := func(msg string) int {
+		writeJSON(stdout, stderr, saveResult{Problems: []string{msg}})
+		return 1
+	}
+	var system, company, id string
+	var match []string
+	limit, full := 50, false
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--full" {
+			full = true
+			continue
+		}
+		if i+1 >= len(args) {
+			return refuse("Every option needs a value.")
+		}
+		v := args[i+1]
+		switch args[i] {
+		case "--system":
+			system = v
+		case "--company":
+			company = v
+		case "--id":
+			id = v
+		case "--limit":
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return refuse("--limit needs a positive number.")
+			}
+			limit = n
+		case "--match":
+			for _, w := range strings.Split(v, ",") {
+				if w = strings.ToLower(strings.TrimSpace(w)); w != "" {
+					match = append(match, w)
+				}
+			}
+		default:
+			return refuse("Unknown option " + args[i])
+		}
+		i++
+	}
+	if system == "" || company == "" {
+		return refuse("Give --system and --company.")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	all, err := boards.New().Read(ctx, system, company)
+	if err != nil {
+		return refuse(err.Error())
+	}
+	var keep []boards.Posting
+	for _, p := range all {
+		if id != "" && p.ID != id {
+			continue
+		}
+		if len(match) > 0 {
+			hay := strings.ToLower(p.Title + " " + p.Location)
+			hit := false
+			for _, w := range match { // whole words, so "go" does not match "Chicago"
+				re := regexp.MustCompile(`(^|[^a-z0-9])` + regexp.QuoteMeta(w) + `($|[^a-z0-9])`)
+				hit = hit || re.MatchString(hay)
+			}
+			if !hit {
+				continue
+			}
+		}
+		keep = append(keep, p)
+	}
+	total := len(keep)
+	if len(keep) > limit {
+		keep = keep[:limit]
+	}
+	for i := range keep {
+		if !full && id == "" {
+			keep[i].Description = ""
+		}
+	}
+	if keep == nil {
+		keep = []boards.Posting{}
+	}
+	return writeJSON(stdout, stderr, struct {
+		OnBoard int              `json:"on_board"`
+		Matched int              `json:"matched"`
+		Shown   int              `json:"shown"`
+		Jobs    []boards.Posting `json:"jobs"`
+	}{len(all), total, len(keep), keep})
+}
+
+func boardCmd(args []string, stdout, stderr io.Writer) int {
+	refuse := func(msg string) int {
+		writeJSON(stdout, stderr, saveResult{Problems: []string{msg}})
+		return 1
+	}
+	dir, ok := dataDir(stderr)
+	if !ok {
+		return 1
+	}
+	switch args[0] {
+	case "list":
+		bs, err := boards.LoadRegistry(dir)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		if bs == nil {
+			bs = []boards.Board{}
+		}
+		return writeJSON(stdout, stderr, struct {
+			Boards []boards.Board `json:"boards"`
+		}{bs})
+	case "from-url":
+		var add []boards.Board
+		var skipped []string
+		for _, a := range args[1:] {
+			if sys, name, _, ok := boards.ParseURL(a); ok {
+				add = append(add, boards.Board{System: sys, Name: name, Source: "job address"})
+			} else {
+				skipped = append(skipped, a)
+			}
+		}
+		n, err := boards.Remember(dir, add)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		if add == nil {
+			add = []boards.Board{}
+		}
+		if skipped == nil {
+			skipped = []string{}
+		}
+		return writeJSON(stdout, stderr, struct {
+			Recognised []boards.Board `json:"recognised"`
+			NewlyAdded int            `json:"newly_added"`
+			NotBoards  []string       `json:"not_a_board_address"`
+		}{add, n, skipped})
+	case "find":
+		if len(args) != 3 || args[1] != "--company" {
+			return refuse("Use: board find --company <name>")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		found := boards.New().Find(ctx, args[2])
+		n, err := boards.Remember(dir, found)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		if found == nil {
+			found = []boards.Board{}
+		}
+		return writeJSON(stdout, stderr, struct {
+			Found      []boards.Board `json:"found"`
+			NewlyAdded int            `json:"newly_added"`
+			Note       string         `json:"note"`
+		}{found, n, "Matches are by name only. Check each one is the right company before using it."})
+	}
+	return refuse("Unknown board command.")
+}
+
+func searchCmd(args []string, stdout, stderr io.Writer) int {
+	var words, inText []string
+	limit := 100
+	for i := 0; i+1 < len(args); i += 2 {
+		switch args[i] {
+		case "--match":
+			for _, w := range strings.Split(args[i+1], ",") {
+				if w = strings.ToLower(strings.TrimSpace(w)); w != "" {
+					words = append(words, w)
+				}
+			}
+		case "--in-text":
+			for _, w := range strings.Split(args[i+1], ",") {
+				if w = strings.ToLower(strings.TrimSpace(w)); w != "" {
+					inText = append(inText, w)
+				}
+			}
+		case "--limit":
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n < 1 {
+				writeJSON(stdout, stderr, saveResult{Problems: []string{"--limit needs a positive number."}})
+				return 1
+			}
+			limit = n
+		default:
+			writeJSON(stdout, stderr, saveResult{Problems: []string{"Unknown option " + args[i]}})
+			return 1
+		}
+	}
+	dir, ok := dataDir(stderr)
+	if !ok {
+		return 1
+	}
+	bs, err := boards.LoadRegistry(dir)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if len(bs) == 0 {
+		writeJSON(stdout, stderr, saveResult{Problems: []string{"No boards are known yet. Find some first: web-search the job sites' own addresses and pass the results to board from-url, or use board find --company."}})
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	res := boards.New().Search(ctx, bs, words, inText)
+	total := len(res.Jobs)
+	if total > limit {
+		res.Jobs = res.Jobs[:limit]
+	}
+	rows := fit.Assess(dir, res.Jobs)
+	for i := range rows { // descriptions stay out of this list; board read --id returns one
+		rows[i].Description = ""
+	}
+	return writeJSON(stdout, stderr, struct {
+		BoardsRead   int       `json:"boards_read"`
+		BoardsFailed []string  `json:"boards_failed"`
+		OnBoards     int       `json:"on_boards"`
+		Matched      int       `json:"matched"`
+		Shown        int       `json:"shown"`
+		Jobs         []fit.Row `json:"jobs"`
+	}{res.BoardsRead, res.BoardsFailed, res.OnBoards, res.Matched, len(rows), rows})
 }
